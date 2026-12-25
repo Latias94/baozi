@@ -220,32 +220,6 @@ fn write_sampler(
     channel: &AnimationChannel,
     collided: bool,
 ) -> Result<Option<Value>, ExportError> {
-    let interpolation = match channel.interpolation {
-        AnimationInterpolation::Step => "STEP",
-        AnimationInterpolation::Linear | AnimationInterpolation::Slerp => "LINEAR",
-        AnimationInterpolation::CubicSpline if channel.timestamps.len() >= 2 => "CUBICSPLINE",
-        AnimationInterpolation::CubicSpline => {
-            builder.ctx.warn_loss(
-                "gltf.animation_cubic_count",
-                "glTF cubic splines require two keys; exported the single sample as a step",
-            )?;
-            "STEP"
-        }
-        AnimationInterpolation::Bezier => {
-            builder.ctx.warn_loss(
-                "gltf.animation_bezier",
-                "glTF does not directly support Bezier animation; exported linear samples",
-            )?;
-            "LINEAR"
-        }
-        _ => {
-            builder.ctx.warn_loss(
-                "gltf.animation_interpolation",
-                "glTF omits channels with unsupported animation interpolation",
-            )?;
-            return Ok(None);
-        }
-    };
     if channel.extrapolation != AnimationExtrapolation::Clamp {
         builder.ctx.warn_loss(
             "gltf.animation_extrapolation",
@@ -282,6 +256,51 @@ fn write_sampler(
             },
         )?;
     }
+
+    // Lower Bezier curves against the actual quantized f32 glTF timestamps so Hermite
+    // derivatives reproduce the authored Bezier curve shape on every written interval.
+    let lowered_bezier;
+    let channel = if channel.interpolation == AnimationInterpolation::Bezier {
+        let mut quantized = channel.clone();
+        quantized.timestamps = times.iter().map(|&[t]| f64::from(t)).collect();
+        match baozi_core::lower_bezier_to_cubic_spline(&quantized) {
+            Ok(cubic) => {
+                lowered_bezier = cubic;
+                &lowered_bezier
+            }
+            Err(_) => channel,
+        }
+    } else {
+        channel
+    };
+    let interpolation = match channel.interpolation {
+        AnimationInterpolation::Step => "STEP",
+        AnimationInterpolation::Linear | AnimationInterpolation::Slerp => "LINEAR",
+        AnimationInterpolation::CubicSpline if channel.timestamps.len() >= 2 => "CUBICSPLINE",
+        AnimationInterpolation::CubicSpline => {
+            if channel.extrapolation != AnimationExtrapolation::Clamp {
+                builder.ctx.warn_loss(
+                    "gltf.animation_cubic_count",
+                    "glTF cubic splines require two keys; exported the single sample as a step",
+                )?;
+            }
+            "STEP"
+        }
+        AnimationInterpolation::Bezier => {
+            builder.ctx.warn_loss(
+                "gltf.animation_bezier",
+                "glTF does not directly support Bezier animation; exported linear samples",
+            )?;
+            "LINEAR"
+        }
+        _ => {
+            builder.ctx.warn_loss(
+                "gltf.animation_interpolation",
+                "glTF omits channels with unsupported animation interpolation",
+            )?;
+            return Ok(None);
+        }
+    };
     let source_cubic = matches!(
         channel.interpolation,
         AnimationInterpolation::CubicSpline | AnimationInterpolation::Bezier

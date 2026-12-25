@@ -314,6 +314,25 @@ impl Pipeline {
         }
     }
 
+    /// Prepares a skinned, animated character or VRM avatar for a GPU engine in `space`.
+    ///
+    /// Extends [`Self::for_gpu`] with [`NormalizeVrm`] (upgrades VRM 0.x assets to VRM 1.0 facing
+    /// and explicit 7 cm SpringBone leaf tails before space conversion; a no-op on non-VRM
+    /// scenes), [`ReorderSkinPalette`] (`PromoteToJoints` DFS pre-order when not skipped due to
+    /// opaque pointer targets or singular inverse binds), and [`SanitizeAnimations::for_character`]
+    /// (which enables non-Euler `Bezier -> CubicSpline` lowering).
+    ///
+    /// Note that [`.with_sanitize_animations(...)`](Self::with_sanitize_animations) replaces the
+    /// entire `SanitizeAnimations` configuration. Start from
+    /// `SanitizeAnimations::for_character()` to keep Bézier lowering enabled when setting
+    /// `min_key_interval_sec`.
+    pub fn for_character(space: SceneSpace) -> Self {
+        Self::for_gpu(space)
+            .with_normalize_vrm(NormalizeVrm::default())
+            .with_sanitize_animations(SanitizeAnimations::for_character())
+            .with_reorder_skin_palette(ReorderSkinPalette::default())
+    }
+
     /// Enables smooth normal generation at the given crease angle, in radians.
     pub fn with_normal_angle(mut self, radians: f32) -> Self {
         self.normals.mode = NormalMode::Smooth {

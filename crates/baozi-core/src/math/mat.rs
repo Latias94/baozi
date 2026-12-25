@@ -116,6 +116,24 @@ impl Mat4 {
             .all(|(left, right)| dot3_f64(directions[left], directions[right]).abs() <= MAX_COSINE)
     }
 
+    /// Decomposes a shear-free affine matrix into `(translation, unit_rotation, scale)` such
+    /// that `Mat4::from_trs(translation, rotation, scale)` matches `self` within floating-point
+    /// tolerance.
+    ///
+    /// Returns `None` if the matrix is non-finite, non-affine, has shear
+    /// (`!self.is_trs_decomposable()`), or overflows `f32` scale.
+    pub fn decompose_trs(self) -> Option<(Vec3, Quat, Vec3)> {
+        super::decompose_mat4(self, false)
+    }
+
+    /// Decomposes a finite affine matrix into `(translation, unit_rotation, scale)`, removing
+    /// any shear via Gram-Schmidt orthogonalization in `f64`.
+    ///
+    /// Returns `None` if the matrix is non-finite, non-affine, or overflows `f32` scale.
+    pub fn decompose_trs_lossy(self) -> Option<(Vec3, Quat, Vec3)> {
+        super::decompose_mat4(self, true)
+    }
+
     /// Applies the linear transform and translation to an affine point.
     pub fn transform_point3(self, point: Vec3) -> Vec3 {
         self.transform_point3_f64(point.to_array().map(f64::from))

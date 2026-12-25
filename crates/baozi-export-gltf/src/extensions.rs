@@ -45,6 +45,7 @@ const BUILTIN_EXTENSIONS: &[&str] = &[
     "VRMC_materials_mtoon",
     "VRMC_node_constraint",
     "VRMC_springBone",
+    "VRMC_springBone_extended_collider",
     "VRMC_vrm",
 ];
 

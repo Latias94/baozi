@@ -1,6 +1,9 @@
-use crate::extensions::GltfExtensionHost;
+use crate::extensions::{GltfExtensionHost, GltfExtensionSite};
 
-use super::super::{BASISU, NODE_VISIBILITY, WEBP};
+use super::{
+    super::{BASISU, NODE_VISIBILITY, WEBP},
+    JsonPath,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum ExtensionHost {
@@ -11,7 +14,31 @@ pub(super) enum ExtensionHost {
     Buffer,
     BufferView,
     AnimationTarget,
+    VrmSpringCollider,
     Other,
+}
+
+impl ExtensionHost {
+    pub(super) fn from_path(site: Option<GltfExtensionSite>, parent: JsonPath<'_>) -> Self {
+        use JsonPath::{Field, Index, Root};
+        match (site, parent) {
+            (Some(site), _) => Self::Entity(site.host()),
+            (_, Field(Root, "asset")) => Self::Asset,
+            (_, Index(Field(Root, "scenes"), _)) => Self::Scene,
+            (_, Index(Field(Root, "images"), _)) => Self::Image,
+            (_, Index(Field(Root, "buffers"), _)) => Self::Buffer,
+            (_, Index(Field(Root, "bufferViews"), _)) => Self::BufferView,
+            (
+                _,
+                Field(Index(Field(Index(Field(Root, "animations"), _), "channels"), _), "target"),
+            ) => Self::AnimationTarget,
+            (
+                _,
+                Index(Field(Field(Field(Root, "extensions"), "VRMC_springBone"), "colliders"), _),
+            ) if cfg!(feature = "vrm") => Self::VrmSpringCollider,
+            _ => Self::Other,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +53,7 @@ pub(super) enum SupportedExtension {
     Variants,
     Draco,
     Root,
+    VrmSpringCollider,
     Xmp,
     Material(&'static str, &'static [&'static str]),
 }
@@ -98,6 +126,7 @@ impl SupportedExtension {
             crate::draco::EXTENSION => Self::Draco,
             crate::xmp::NAME => Self::Xmp,
             "VRM" | "VRMC_vrm" | "VRMC_springBone" if cfg!(feature = "vrm") => Self::Root,
+            "VRMC_springBone_extended_collider" if cfg!(feature = "vrm") => Self::VrmSpringCollider,
             _ => {
                 let &(name, fields) = MATERIAL_EXTENSIONS.iter().find(|&&(key, _)| key == name)?;
                 Self::Material(name, fields)
@@ -118,6 +147,7 @@ impl SupportedExtension {
             | (Self::Variants, Entity(Document | Primitive))
             | (Self::Draco, Entity(Primitive))
             | (Self::Root, Entity(Document))
+            | (Self::VrmSpringCollider, ExtensionHost::VrmSpringCollider)
             | (
                 Self::Xmp,
                 Entity(Document | Node | Mesh | Material | Animation)
@@ -136,6 +166,7 @@ impl SupportedExtension {
             (Self::Variants, _) => Some("expected the document root or a mesh primitive"),
             (Self::Draco, _) => Some("expected a mesh primitive"),
             (Self::Root, _) => Some("expected the document root"),
+            (Self::VrmSpringCollider, _) => Some("expected a VRMC_springBone collider"),
             (Self::Xmp, _) => Some(
                 "expected the document root, asset, scene, node, mesh, material, image, or animation",
             ),

@@ -1,7 +1,9 @@
-use baozi_core::{AnimationChannel, AnimationInterpolation, AnimationValues, Scene};
+use baozi_core::{
+    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, Scene,
+};
 
 use super::{
-    align_quaternion_hemispheres, canonical_zero, clamp_marker_duration, normalize_quat_f64,
+    align_quaternion_hemispheres, canonical_zero, markers::sanitize_markers, normalize_quat_f64,
     quat_dot_f64_raw, quat_norm_f64, unit_quat_f64,
 };
 use crate::{PassContext, PostProcessError, PostProcessPass, passes::topology::checkpoint};
@@ -27,6 +29,8 @@ pub struct SanitizeAnimationsStats {
     pub hemispheres_flipped: usize,
     /// Markers clamped, dropped, sorted, or deduplicated.
     pub markers_repaired: usize,
+    /// Bézier channels algebraically lowered to exact `CubicSpline` (Hermite) channels.
+    pub bezier_channels_lowered: usize,
 }
 
 /// Repairs dirty animation timelines and normalizes valid clips for downstream engines and
@@ -51,10 +55,13 @@ pub struct SanitizeAnimations {
     pub normalize_quaternions: bool,
     /// Enforce continuous quaternion hemisphere (`q[i-1].dot(q[i]) >= 0`) on non-cubic channels.
     pub align_quaternion_hemispheres: bool,
-    /// Sort clip markers by `(time, name)` and remove exact duplicates.
+    /// Sort clip markers by `(time, name)` and remove exact or sub-interval duplicates.
     pub sort_and_dedup_markers: bool,
     /// Drop channels that have zero keys.
     pub drop_empty_channels: bool,
+    /// Losslessly convert `Bezier` channels into algebraically equivalent `CubicSpline`
+    /// channels for downstream runtimes that only support `Step`/`Linear`/`Slerp`/`CubicSpline`.
+    pub lower_bezier_to_cubic_spline: bool,
 }
 
 impl Default for SanitizeAnimations {
@@ -66,11 +73,18 @@ impl Default for SanitizeAnimations {
             align_quaternion_hemispheres: true,
             sort_and_dedup_markers: true,
             drop_empty_channels: true,
+            lower_bezier_to_cubic_spline: false,
         }
     }
 }
 
 impl SanitizeAnimations {
+    /// Returns the preset used by [`crate::Pipeline::for_character`]: all default repairs plus
+    /// lossless non-Euler `Bezier -> CubicSpline` lowering.
+    pub fn for_character() -> Self {
+        Self::default().with_lower_bezier_to_cubic_spline(true)
+    }
+
     /// Configures whether negative clip timestamps are rebased to start at `0.0`.
     #[must_use]
     pub const fn with_rebase_negative_times(mut self, value: bool) -> Self {
@@ -96,6 +110,28 @@ impl SanitizeAnimations {
     #[must_use]
     pub const fn with_align_quaternion_hemispheres(mut self, value: bool) -> Self {
         self.align_quaternion_hemispheres = value;
+        self
+    }
+
+    /// Configures clip marker sorting and duplicate collapsing (respecting
+    /// `min_key_interval_sec` when positive).
+    #[must_use]
+    pub const fn with_sort_and_dedup_markers(mut self, value: bool) -> Self {
+        self.sort_and_dedup_markers = value;
+        self
+    }
+
+    /// Configures whether empty channels with zero keys are dropped.
+    #[must_use]
+    pub const fn with_drop_empty_channels(mut self, value: bool) -> Self {
+        self.drop_empty_channels = value;
+        self
+    }
+
+    /// Configures lossless algebraic lowering of `Bezier` channels to `CubicSpline`.
+    #[must_use]
+    pub const fn with_lower_bezier_to_cubic_spline(mut self, value: bool) -> Self {
+        self.lower_bezier_to_cubic_spline = value;
         self
     }
 
@@ -202,35 +238,38 @@ impl SanitizeAnimations {
                 }
             }
 
-            // 2. Sanitize each channel.
-            let mut kept_channels = Vec::new();
-            kept_channels.try_reserve(clip.channels.len())?;
+            // 2. Sanitize each channel in place so an error on one channel never drops
+            //    sibling channels already belonging to the clip.
             let mut max_key_time = 0.0_f64;
+            let mut empty_channels = 0usize;
 
-            for (ch_index, mut channel) in clip.channels.drain(..).enumerate() {
+            for (ch_index, channel) in clip.channels.iter_mut().enumerate() {
                 ctx.check_cancelled()?;
                 if channel.timestamps.is_empty() {
                     if self.drop_empty_channels {
-                        stats.channels_dropped += 1;
-                        clip_changed = true;
-                        ctx.warn(
-                            NAME,
-                            format!("animation clip {clip_index}: dropped empty animation channel"),
-                        );
-                        continue;
+                        empty_channels += 1;
                     }
-                    kept_channels.push(channel);
                     continue;
                 }
                 let channel_changed =
-                    sanitize_channel(&mut channel, clip_index, ch_index, self, &mut stats, ctx)?;
+                    sanitize_channel(channel, clip_index, ch_index, self, &mut stats, ctx)?;
                 clip_changed |= channel_changed;
                 if let Some(&last) = channel.timestamps.last() {
                     max_key_time = max_key_time.max(last);
                 }
-                kept_channels.push(channel);
             }
-            clip.channels = kept_channels;
+            if empty_channels != 0 {
+                clip.channels
+                    .retain(|channel| !channel.timestamps.is_empty());
+                stats.channels_dropped += empty_channels;
+                clip_changed = true;
+                for _ in 0..empty_channels {
+                    ctx.warn(
+                        NAME,
+                        format!("animation clip {clip_index}: dropped empty animation channel"),
+                    );
+                }
+            }
 
             // 3. Reconcile clip duration so every key timestamp fits within [0, duration].
             if !clip.duration.is_finite() || clip.duration < max_key_time {
@@ -245,6 +284,7 @@ impl SanitizeAnimations {
                 &mut clip.markers,
                 clip.duration,
                 self.sort_and_dedup_markers,
+                self.min_key_interval_sec,
                 ctx,
             )?;
             if marker_edits != 0 {
@@ -490,6 +530,19 @@ fn sanitize_channel(
         }
     }
 
+    if cfg.lower_bezier_to_cubic_spline
+        && channel.interpolation == AnimationInterpolation::Bezier
+        && !matches!(channel.target, AnimationTarget::NodeEulerRotation { .. })
+    {
+        *channel = baozi_core::lower_bezier_to_cubic_spline(channel).map_err(|error| {
+            PostProcessError::invalid(format!(
+                "animation clip {clip_index} channel {channel_index}: {error}"
+            ))
+        })?;
+        stats.bezier_channels_lowered += 1;
+        changed = true;
+    }
+
     Ok(changed)
 }
 
@@ -631,73 +684,4 @@ fn reorder_values(
         _ => {}
     }
     Ok(())
-}
-
-fn sanitize_markers(
-    markers: &mut Vec<baozi_core::AnimationMarker>,
-    clip_duration: f64,
-    sort_and_dedup: bool,
-    ctx: &PassContext<'_>,
-) -> Result<usize, PostProcessError> {
-    if markers.is_empty() {
-        return Ok(0);
-    }
-    let mut repairs = 0usize;
-    for (idx, marker) in markers.iter_mut().enumerate() {
-        checkpoint(Some(ctx), idx)?;
-        let clamped_time = canonical_zero(marker.time.clamp(0.0, clip_duration));
-        if clamped_time.to_bits() != marker.time.to_bits() {
-            marker.time = clamped_time;
-            repairs += 1;
-        }
-        if let Some(dur) = marker.duration {
-            if !dur.is_finite() || dur < 0.0 {
-                marker.duration = None;
-                repairs += 1;
-            } else {
-                let safe_dur = clamp_marker_duration(marker.time, dur, clip_duration);
-                if safe_dur.to_bits() != dur.to_bits() {
-                    marker.duration = Some(safe_dur);
-                    repairs += 1;
-                }
-            }
-        }
-    }
-    if sort_and_dedup && markers.len() > 1 {
-        let was_sorted = markers.windows(2).all(|pair| {
-            pair[0]
-                .time
-                .total_cmp(&pair[1].time)
-                .then_with(|| pair[0].name.cmp(&pair[1].name))
-                .is_le()
-        });
-        if !was_sorted {
-            markers.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| a.name.cmp(&b.name)));
-            repairs += 1;
-        }
-        // Deduplicate identical markers across each `(time, name)` group (including non-adjacent
-        // duplicates separated by differing durations or metadata), preserving first-seen order.
-        let mut unique: Vec<baozi_core::AnimationMarker> = Vec::new();
-        unique.try_reserve(markers.len())?;
-        let mut group_start = 0usize;
-        for (idx, marker) in markers.drain(..).enumerate() {
-            checkpoint(Some(ctx), idx)?;
-            if let Some(last) = unique.last()
-                && (last.time.to_bits() != marker.time.to_bits() || last.name != marker.name)
-            {
-                group_start = unique.len();
-            }
-            let is_dup = unique[group_start..].iter().any(|existing| {
-                existing.duration.map(f64::to_bits) == marker.duration.map(f64::to_bits)
-                    && existing.metadata == marker.metadata
-            });
-            if is_dup {
-                repairs += 1;
-            } else {
-                unique.push(marker);
-            }
-        }
-        *markers = unique;
-    }
-    Ok(repairs)
 }

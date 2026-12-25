@@ -268,6 +268,7 @@ fn slice_clip(
             markers.push(sliced);
         }
     }
+    super::markers::sanitize_markers(&mut markers, duration, true, 0.0, ctx)?;
 
     let mut clip = AnimationClip::new(duration, channels);
     clip.name = Some(name.to_owned());

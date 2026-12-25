@@ -133,6 +133,42 @@ impl Group<'_> {
         let all_clamp = tracks
             .iter()
             .all(|track| track.channel.extrapolation == AnimationExtrapolation::Clamp);
+        let all_cubic_or_bezier = tracks.iter().all(|track| {
+            matches!(
+                track.channel.interpolation,
+                Interpolation::CubicSpline | Interpolation::Bezier
+            )
+        });
+        let has_bezier = tracks
+            .iter()
+            .any(|track| track.channel.interpolation == Interpolation::Bezier);
+        let lowered_bezier: Option<Vec<AnimationChannel>> = if all_clamp
+            && all_cubic_or_bezier
+            && has_bezier
+            && same_times(&tracks, &first.timestamps, ctx)?
+        {
+            tracks
+                .iter()
+                .map(|track| baozi_core::lower_bezier_to_cubic_spline(track.channel).ok())
+                .collect()
+        } else {
+            None
+        };
+        if let Some(lowered) = &lowered_bezier {
+            for (track, channel) in tracks.iter_mut().zip(lowered) {
+                let AnimationValues::Scalar(values) = &channel.values else {
+                    return Err(ExportError::invalid_data(
+                        "sparse morph keys must be scalar",
+                    ));
+                };
+                track.channel = channel;
+                track.values = values;
+            }
+        }
+        let first = tracks
+            .first()
+            .expect("at least one nonconflicting track")
+            .channel;
         let uniform = tracks
             .iter()
             .all(|track| track.channel.interpolation == first.interpolation);

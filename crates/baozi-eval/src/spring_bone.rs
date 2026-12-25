@@ -1,10 +1,15 @@
 //! Real-time Verlet physics solver for typed VRM SpringBone chains.
 
+mod collider;
+
 use baozi_core::{
     AuthoredTransform, Mat4, NodeId, Quat, Scene, SceneSpace, Vec3, WorldTransforms,
-    vrm::{VrmCollider, VrmSpecVersion, VrmSpringJoint},
+    vrm::{VrmSpecVersion, VrmSpringJoint},
 };
 
+use self::collider::{
+    ColliderSpec, WorldCollider, eval_world_collider, parse_collider, push_out_of_collider,
+};
 use crate::{
     EvalError, ScenePose,
     constraints::{check_space, rotation},
@@ -30,31 +35,6 @@ pub struct VrmSpringBoneSolver {
     chains: Vec<SpringChain>,
     live_worlds: Vec<Mat4>,
     world_colliders: Vec<WorldCollider>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ColliderSpec {
-    node: NodeId,
-    shape: ColliderShapeSpec,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ColliderShapeSpec {
-    Sphere {
-        offset: Vec3,
-        radius: f32,
-    },
-    Capsule {
-        offset: Vec3,
-        tail: Vec3,
-        radius: f32,
-    },
-}
-
-#[derive(Debug, Clone, Copy)]
-enum WorldCollider {
-    Sphere { center: Vec3, radius: f32 },
-    Capsule { head: Vec3, tail: Vec3, radius: f32 },
 }
 
 #[derive(Debug, Clone)]
@@ -446,9 +426,16 @@ impl JointSegment {
             let mut collided = false;
             for &collider_idx in collider_indices {
                 let collider = world_colliders[collider_idx];
-                if let Some(pushed) =
-                    push_out_of_collider(next_tail, self.hit_radius, collider, basis.up, length_eps)
-                {
+                if let Some(pushed) = push_out_of_collider(
+                    head_pos,
+                    next_tail,
+                    bone_len,
+                    self.hit_radius,
+                    collider,
+                    live_dir,
+                    basis.up,
+                    length_eps,
+                ) {
                     next_tail = constrain_length(head_pos, pushed, bone_len, live_dir, length_eps);
                     collided = true;
                 }
@@ -547,43 +534,6 @@ fn intermediate_path(scene: &Scene, head: NodeId, tail: NodeId) -> Result<Vec<No
     ))
 }
 
-fn parse_collider(scene: &Scene, collider: &VrmCollider) -> Result<ColliderSpec, EvalError> {
-    if scene.node(collider.node).is_none() {
-        return Err(EvalError::InvalidData(
-            "VRM collider node index is out of range",
-        ));
-    }
-    let shape = match (&collider.shape.sphere, &collider.shape.capsule) {
-        (Some(sphere), None) => {
-            check_finite_vec(sphere.offset, "VRM collider offset")?;
-            check_nonneg_finite(sphere.radius, "VRM collider radius")?;
-            ColliderShapeSpec::Sphere {
-                offset: Vec3::from(sphere.offset),
-                radius: sphere.radius,
-            }
-        }
-        (None, Some(capsule)) => {
-            check_finite_vec(capsule.offset, "VRM collider offset")?;
-            check_finite_vec(capsule.tail, "VRM collider tail")?;
-            check_nonneg_finite(capsule.radius, "VRM collider radius")?;
-            ColliderShapeSpec::Capsule {
-                offset: Vec3::from(capsule.offset),
-                tail: Vec3::from(capsule.tail),
-                radius: capsule.radius,
-            }
-        }
-        _ => {
-            return Err(EvalError::InvalidData(
-                "VRM collider must have exactly one sphere or capsule shape",
-            ));
-        }
-    };
-    Ok(ColliderSpec {
-        node: collider.node,
-        shape,
-    })
-}
-
 fn validate_joint(scene: &Scene, joint: &VrmSpringJoint) -> Result<(), EvalError> {
     if scene.node(joint.node).is_none() {
         return Err(EvalError::InvalidData(
@@ -605,29 +555,6 @@ fn validate_joint(scene: &Scene, joint: &VrmSpringJoint) -> Result<(), EvalError
     Ok(())
 }
 
-fn eval_world_collider(spec: &ColliderSpec, world: Mat4) -> Result<WorldCollider, EvalError> {
-    let scale = max_axis_scale(world);
-    if !scale.is_finite() {
-        return Err(EvalError::NonFinite("VRM collider scale"));
-    }
-    let collider = match spec.shape {
-        ColliderShapeSpec::Sphere { offset, radius } => WorldCollider::Sphere {
-            center: world.transform_point3(offset),
-            radius: radius * scale,
-        },
-        ColliderShapeSpec::Capsule {
-            offset,
-            tail,
-            radius,
-        } => WorldCollider::Capsule {
-            head: world.transform_point3(offset),
-            tail: world.transform_point3(tail),
-            radius: radius * scale,
-        },
-    };
-    Ok(collider)
-}
-
 fn scene_length_eps(space: SceneSpace) -> f32 {
     let unit_scale = space.unit_scale_to_meters.unwrap_or(1.0);
     let scaled = (f64::from(EPSILON_LEN) / unit_scale) as f32;
@@ -636,46 +563,6 @@ fn scene_length_eps(space: SceneSpace) -> f32 {
     } else {
         EPSILON_LEN
     }
-}
-
-fn push_out_of_collider(
-    tail: Vec3,
-    hit_radius: f32,
-    collider: WorldCollider,
-    fallback_up: Vec3,
-    length_eps: f32,
-) -> Option<Vec3> {
-    let eps_sq = length_eps * length_eps;
-    let (closest, radius) = match collider {
-        WorldCollider::Sphere { center, radius } => (center, radius),
-        WorldCollider::Capsule {
-            head,
-            tail: end,
-            radius,
-        } => {
-            let ab = end - head;
-            let len_sq = ab.dot(ab);
-            let t = if len_sq > eps_sq {
-                ((tail - head).dot(ab) / len_sq).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (head + ab * t, radius)
-        }
-    };
-    let min_dist = hit_radius + radius;
-    let delta = tail - closest;
-    let dist_sq = delta.dot(delta);
-    if dist_sq >= min_dist * min_dist {
-        return None;
-    }
-    let dist = dist_sq.sqrt();
-    let normal = if dist > length_eps {
-        delta * (1.0 / dist)
-    } else {
-        fallback_up
-    };
-    Some(closest + normal * min_dist)
 }
 
 fn constrain_length(
@@ -720,14 +607,6 @@ fn invert_center(world: Mat4) -> Result<Mat4, EvalError> {
 fn translation_of(matrix: Mat4) -> Vec3 {
     let [x, y, z, _] = matrix.columns[3];
     Vec3::new(x, y, z)
-}
-
-fn max_axis_scale(matrix: Mat4) -> f32 {
-    let lens = [0, 1, 2].map(|i| {
-        let [x, y, z, _] = matrix.columns[i];
-        Vec3::new(x, y, z).length()
-    });
-    lens[0].max(lens[1]).max(lens[2])
 }
 
 fn check_finite_vec(vec: [f32; 3], label: &'static str) -> Result<(), EvalError> {

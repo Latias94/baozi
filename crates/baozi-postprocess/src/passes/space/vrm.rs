@@ -64,14 +64,9 @@ impl SpaceMap {
     ) -> Result<(), PostProcessError> {
         for collider in &mut spring_bone.colliders {
             ctx.check_cancelled()?;
-            if let Some(sphere) = &mut collider.shape.sphere {
-                sphere.offset = self.point32(sphere.offset)?;
-                sphere.radius = self.scale_nonneg_length(sphere.radius, "VRM collider radius")?;
-            }
-            if let Some(capsule) = &mut collider.shape.capsule {
-                capsule.offset = self.point32(capsule.offset)?;
-                capsule.tail = self.point32(capsule.tail)?;
-                capsule.radius = self.scale_nonneg_length(capsule.radius, "VRM collider radius")?;
+            self.convert_collider_shape(&mut collider.shape)?;
+            if let Some(fallback) = &mut collider.extended_fallback {
+                self.convert_collider_shape(fallback)?;
             }
         }
         for spring in &mut spring_bone.springs {
@@ -85,6 +80,26 @@ impl SpaceMap {
                 joint.gravity_power =
                     self.scale_nonneg_length(joint.gravity_power, "VRM spring gravity_power")?;
             }
+        }
+        Ok(())
+    }
+
+    fn convert_collider_shape(
+        &self,
+        shape: &mut baozi_core::vrm::VrmColliderShape,
+    ) -> Result<(), PostProcessError> {
+        if let Some(sphere) = &mut shape.sphere {
+            sphere.offset = self.point32(sphere.offset)?;
+            sphere.radius = self.scale_nonneg_length(sphere.radius, "VRM collider radius")?;
+        }
+        if let Some(capsule) = &mut shape.capsule {
+            capsule.offset = self.point32(capsule.offset)?;
+            capsule.tail = self.point32(capsule.tail)?;
+            capsule.radius = self.scale_nonneg_length(capsule.radius, "VRM collider radius")?;
+        }
+        if let Some(plane) = &mut shape.plane {
+            plane.offset = self.point32(plane.offset)?;
+            plane.normal = self.basis.direction(plane.normal);
         }
         Ok(())
     }

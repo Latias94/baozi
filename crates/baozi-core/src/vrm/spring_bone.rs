@@ -32,8 +32,27 @@ pub struct VrmSpringBone {
 pub struct VrmCollider {
     /// Scene node that supplies the collider's local coordinate frame.
     pub node: NodeId,
-    /// Collider geometry in the node's local coordinates.
+    /// Active collider geometry in the node's local coordinates (including extended collider shapes).
     pub shape: VrmColliderShape,
+    /// Optional core `VRMC_springBone` fallback shape authored alongside a
+    /// `VRMC_springBone_extended_collider` extension.
+    ///
+    /// Preserved across space conversion and glTF round-trips so older runtimes that do not
+    /// implement `VRMC_springBone_extended_collider` keep the authored fallback.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub extended_fallback: Option<VrmColliderShape>,
+    /// Optional `VRMC_springBone_extended_collider` extension-level metadata (such as `extras`).
+    ///
+    /// Presence of `Some(_)` also records that this collider originated from
+    /// `VRMC_springBone_extended_collider` even when `inside == false`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub extended_metadata: Option<MetadataMap>,
     /// Authored members outside the typed schema, including `extras` and `extensions`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub metadata: MetadataMap,
@@ -41,7 +60,7 @@ pub struct VrmCollider {
 
 /// One collider shape, defined in the local coordinates of its node.
 ///
-/// A valid collider has exactly one of [`Self::sphere`] or [`Self::capsule`].
+/// A valid collider has exactly one of [`Self::sphere`], [`Self::capsule`], or [`Self::plane`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -50,6 +69,12 @@ pub struct VrmColliderShape {
     pub sphere: Option<VrmSphere>,
     /// Capsule defined by its two end centers and radius.
     pub capsule: Option<VrmCapsule>,
+    /// Infinite half-space plane from `VRMC_springBone_extended_collider`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub plane: Option<VrmPlane>,
     /// Authored members outside the typed schema, including `extras` and `extensions`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub metadata: MetadataMap,
@@ -64,6 +89,9 @@ pub struct VrmSphere {
     pub offset: [f32; 3],
     /// Nonnegative radius in meters. Defaults to `0.0`.
     pub radius: f32,
+    /// When `true` (`VRMC_springBone_extended_collider`), keeps joints inside the sphere.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
+    pub inside: bool,
     /// Authored members outside the typed schema, including `extras` and `extensions`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub metadata: MetadataMap,
@@ -80,9 +108,42 @@ pub struct VrmCapsule {
     pub radius: f32,
     /// Center of the tail cap relative to the node origin, in meters. Defaults to the origin.
     pub tail: [f32; 3],
+    /// When `true` (`VRMC_springBone_extended_collider`), keeps joints inside the capsule.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
+    pub inside: bool,
     /// Authored members outside the typed schema, including `extras` and `extensions`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub metadata: MetadataMap,
+}
+
+/// An infinite half-space plane in the collider node's local coordinates
+/// (`VRMC_springBone_extended_collider`).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct VrmPlane {
+    /// Point on the plane relative to the node origin, in meters. Defaults to the origin.
+    pub offset: [f32; 3],
+    /// Nonzero vector pointing into the permitted half-space. Defaults to `[0.0, 1.0, 0.0]`.
+    pub normal: [f32; 3],
+    /// Authored members outside the typed schema, including `extras` and `extensions`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub metadata: MetadataMap,
+}
+
+impl Default for VrmPlane {
+    fn default() -> Self {
+        Self {
+            offset: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            metadata: MetadataMap::new(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A reusable set of colliders that spring chains can reference.
@@ -275,8 +336,17 @@ impl VrmCollider {
         Self {
             node,
             shape,
+            extended_fallback: None,
+            extended_metadata: None,
             metadata: MetadataMap::new(),
         }
+    }
+
+    /// Returns whether this collider uses or originated from `VRMC_springBone_extended_collider`.
+    pub const fn uses_extended_collider(&self) -> bool {
+        self.shape.is_extended()
+            || self.extended_fallback.is_some()
+            || self.extended_metadata.is_some()
     }
 }
 
@@ -286,29 +356,86 @@ impl VrmColliderShape {
         Self {
             sphere,
             capsule,
+            plane: None,
             metadata: MetadataMap::new(),
         }
+    }
+
+    /// Creates a half-space plane collider shape (`VRMC_springBone_extended_collider`).
+    pub const fn from_plane(plane: VrmPlane) -> Self {
+        Self {
+            sphere: None,
+            capsule: None,
+            plane: Some(plane),
+            metadata: MetadataMap::new(),
+        }
+    }
+
+    /// Returns whether this collider uses `VRMC_springBone_extended_collider` features
+    /// (an inside sphere/capsule or a plane).
+    pub const fn is_extended(&self) -> bool {
+        if self.plane.is_some() {
+            return true;
+        }
+        if let Some(sphere) = &self.sphere
+            && sphere.inside
+        {
+            return true;
+        }
+        if let Some(capsule) = &self.capsule
+            && capsule.inside
+        {
+            return true;
+        }
+        false
     }
 }
 
 impl VrmSphere {
-    /// Creates a sphere with its local center and radius.
+    /// Creates an exterior sphere with its local center and radius.
     pub const fn new(offset: [f32; 3], radius: f32) -> Self {
         Self {
             offset,
             radius,
+            inside: false,
             metadata: MetadataMap::new(),
         }
+    }
+
+    /// Configures whether the sphere constrains joints inside (`true`) or outside (`false`).
+    #[must_use]
+    pub const fn with_inside(mut self, inside: bool) -> Self {
+        self.inside = inside;
+        self
     }
 }
 
 impl VrmCapsule {
-    /// Creates a capsule with its local head center, radius, and local tail center.
+    /// Creates an exterior capsule with its local head center, radius, and local tail center.
     pub const fn new(offset: [f32; 3], radius: f32, tail: [f32; 3]) -> Self {
         Self {
             offset,
             radius,
             tail,
+            inside: false,
+            metadata: MetadataMap::new(),
+        }
+    }
+
+    /// Configures whether the capsule constrains joints inside (`true`) or outside (`false`).
+    #[must_use]
+    pub const fn with_inside(mut self, inside: bool) -> Self {
+        self.inside = inside;
+        self
+    }
+}
+
+impl VrmPlane {
+    /// Creates a half-space plane from a local point and a nonzero normal into the allowed side.
+    pub const fn new(offset: [f32; 3], normal: [f32; 3]) -> Self {
+        Self {
+            offset,
+            normal,
             metadata: MetadataMap::new(),
         }
     }

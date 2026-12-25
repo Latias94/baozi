@@ -1,79 +1,180 @@
-use baozi_core::vrm::{VrmCollider, VrmColliderGroup, VrmSpring, VrmSpringBone, VrmSpringJoint};
+use baozi_core::vrm::{
+    VrmCapsule, VrmCollider, VrmColliderGroup, VrmColliderShape, VrmPlane, VrmSphere, VrmSpring,
+    VrmSpringBone, VrmSpringJoint,
+};
 use baozi_export::{ExportContext, ExportError};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{array, field, object, optional};
 
 pub(super) fn write(
     ctx: &mut ExportContext<'_>,
     value: &VrmSpringBone,
-) -> Result<Value, ExportError> {
+    is_v1: bool,
+) -> Result<(Value, Vec<(usize, Value)>), ExportError> {
     let mut output = object(ctx, &value.metadata)?;
     field(&mut output, "specVersion", value.spec_version.as_str());
-    optional(
-        &mut output,
-        "colliders",
-        array(ctx, &value.colliders, collider)?,
-    );
+    let mut extended_colliders = Vec::new();
+    let colliders = if value.colliders.is_empty() {
+        None
+    } else {
+        let mut rows = Vec::with_capacity(value.colliders.len());
+        for (index, item) in value.colliders.iter().enumerate() {
+            let (entry, extended) = collider(ctx, item, is_v1)?;
+            if let Some(ext) = extended {
+                extended_colliders.push((index, ext));
+            }
+            rows.push(entry);
+        }
+        Some(Value::Array(rows))
+    };
+    optional(&mut output, "colliders", colliders);
     optional(
         &mut output,
         "colliderGroups",
         array(ctx, &value.collider_groups, group)?,
     );
     optional(&mut output, "springs", array(ctx, &value.springs, spring)?);
+    Ok((Value::Object(output), extended_colliders))
+}
+
+fn collider(
+    ctx: &mut ExportContext<'_>,
+    value: &VrmCollider,
+    is_v1: bool,
+) -> Result<(Value, Option<Value>), ExportError> {
+    let mut output = object(ctx, &value.metadata)?;
+    let extended = if is_v1 && value.uses_extended_collider() {
+        // Preserve any authored core fallback shape; synthesize a non-interfering fallback
+        // sphere only when the collider has no authored core fallback.
+        if let Some(fallback) = &value.extended_fallback {
+            let core_shape = shape_object(ctx, fallback, false)?;
+            field(&mut output, "shape", Value::Object(core_shape));
+        } else {
+            field(
+                &mut output,
+                "shape",
+                json!({
+                    "sphere": {
+                        "offset": [0.0, -10000.0, 0.0],
+                        "radius": 0.0
+                    }
+                }),
+            );
+        }
+        let shape = shape_object(ctx, &value.shape, true)?;
+        let mut ext = match &value.extended_metadata {
+            Some(meta) => object(ctx, meta)?,
+            None => Map::new(),
+        };
+        field(&mut ext, "specVersion", "1.0");
+        field(&mut ext, "shape", Value::Object(shape));
+        Some(Value::Object(ext))
+    } else {
+        let shape = shape_object(ctx, &value.shape, !is_v1)?;
+        field(&mut output, "shape", Value::Object(shape));
+        None
+    };
+    field(&mut output, "node", value.node.index());
+    Ok((Value::Object(output), extended))
+}
+
+fn shape_object(
+    ctx: &mut ExportContext<'_>,
+    value: &VrmColliderShape,
+    allow_extended: bool,
+) -> Result<Map<String, Value>, ExportError> {
+    let mut shape = object(ctx, &value.metadata)?;
+    let sphere = value
+        .sphere
+        .as_ref()
+        .map(|s| sphere_object(ctx, s, allow_extended))
+        .transpose()?;
+    let capsule = value
+        .capsule
+        .as_ref()
+        .map(|c| capsule_object(ctx, c, allow_extended))
+        .transpose()?;
+    let plane = if allow_extended {
+        value
+            .plane
+            .as_ref()
+            .map(|p| plane_object(ctx, p))
+            .transpose()?
+    } else {
+        None
+    };
+    optional(&mut shape, "sphere", sphere);
+    optional(&mut shape, "capsule", capsule);
+    optional(&mut shape, "plane", plane);
+    Ok(shape)
+}
+
+fn sphere_object(
+    ctx: &mut ExportContext<'_>,
+    value: &VrmSphere,
+    allow_inside: bool,
+) -> Result<Value, ExportError> {
+    let mut output = object(ctx, &value.metadata)?;
+    optional(
+        &mut output,
+        "offset",
+        (value.offset != [0.0; 3]).then(|| json!(value.offset)),
+    );
+    optional(
+        &mut output,
+        "radius",
+        (value.radius != 0.0).then_some(value.radius),
+    );
+    optional(
+        &mut output,
+        "inside",
+        (allow_inside && value.inside).then_some(true),
+    );
     Ok(Value::Object(output))
 }
 
-fn collider(ctx: &mut ExportContext<'_>, value: &VrmCollider) -> Result<Value, ExportError> {
+fn capsule_object(
+    ctx: &mut ExportContext<'_>,
+    value: &VrmCapsule,
+    allow_inside: bool,
+) -> Result<Value, ExportError> {
     let mut output = object(ctx, &value.metadata)?;
-    let mut shape = object(ctx, &value.shape.metadata)?;
-    let sphere = value
-        .shape
-        .sphere
-        .as_ref()
-        .map(|value| {
-            let mut output = object(ctx, &value.metadata)?;
-            optional(
-                &mut output,
-                "offset",
-                (value.offset != [0.0; 3]).then(|| json!(value.offset)),
-            );
-            optional(
-                &mut output,
-                "radius",
-                (value.radius != 0.0).then_some(value.radius),
-            );
-            Ok::<_, ExportError>(Value::Object(output))
-        })
-        .transpose()?;
-    let capsule = value
-        .shape
-        .capsule
-        .as_ref()
-        .map(|value| {
-            let mut output = object(ctx, &value.metadata)?;
-            optional(
-                &mut output,
-                "offset",
-                (value.offset != [0.0; 3]).then(|| json!(value.offset)),
-            );
-            optional(
-                &mut output,
-                "radius",
-                (value.radius != 0.0).then_some(value.radius),
-            );
-            optional(
-                &mut output,
-                "tail",
-                (value.tail != [0.0; 3]).then(|| json!(value.tail)),
-            );
-            Ok::<_, ExportError>(Value::Object(output))
-        })
-        .transpose()?;
-    optional(&mut shape, "sphere", sphere);
-    optional(&mut shape, "capsule", capsule);
-    field(&mut output, "shape", Value::Object(shape));
-    field(&mut output, "node", value.node.index());
+    optional(
+        &mut output,
+        "offset",
+        (value.offset != [0.0; 3]).then(|| json!(value.offset)),
+    );
+    optional(
+        &mut output,
+        "radius",
+        (value.radius != 0.0).then_some(value.radius),
+    );
+    optional(
+        &mut output,
+        "tail",
+        (value.tail != [0.0; 3]).then(|| json!(value.tail)),
+    );
+    optional(
+        &mut output,
+        "inside",
+        (allow_inside && value.inside).then_some(true),
+    );
+    Ok(Value::Object(output))
+}
+
+fn plane_object(ctx: &mut ExportContext<'_>, value: &VrmPlane) -> Result<Value, ExportError> {
+    let mut output = object(ctx, &value.metadata)?;
+    optional(
+        &mut output,
+        "offset",
+        (value.offset != [0.0; 3]).then(|| json!(value.offset)),
+    );
+    optional(
+        &mut output,
+        "normal",
+        (value.normal != [0.0, 1.0, 0.0]).then(|| json!(value.normal)),
+    );
     Ok(Value::Object(output))
 }
 

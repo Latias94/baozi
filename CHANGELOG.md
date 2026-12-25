@@ -44,6 +44,26 @@ decoupled from downstream animation runtimes.
   - Extracted shared full-interpolation (`Step`, `Linear`, `CubicSpline`, `Bezier`) Euler-to-quaternion
     lowering (`baozi_core::lower_euler_rotation_channel`), enabling `baozi-export-gltf` and
     `baozi-export-usd` to export cubic and Bézier Euler curves without silent loss.
+- **VRM 1.0 extended colliders (`VRMC_springBone_extended_collider`) (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`, `baozi-eval`):**
+  - Added `VrmPlane`, `inside: bool` on `VrmSphere` / `VrmCapsule`, `VrmColliderShape::plane`,
+    `VrmCollider::extended_fallback`, `VrmCollider::extended_metadata`, and
+    `VrmCollider::uses_extended_collider()`.
+  - Added full strict/lenient glTF import (including `extensionsRequired` host and scene-selection
+    enforcement), lossless glTF/GLB export round-trip preserving authored core fallbacks and
+    separate extension/shape metadata layers, `ConvertSpace` transformation of active and fallback
+    collider geometry, and `baozi-eval::VrmSpringBoneSolver` bone-sphere intersection solving with
+    conservative Gershgorin singular-value radius bounds.
+- **Host engine & animation ergonomics (`baozi-core`, `baozi-postprocess`, `baozi-export-gltf`, `baozi`, `docs`):**
+  - Added `Mat4::decompose_trs`, `Mat4::decompose_trs_lossy`, `AuthoredTransform::try_to_trs` /
+    `decompose_trs_lossy`, and `AuthoredTransform64::try_to_trs` / `decompose_trs_lossy` using
+    scale-safe `f64` orthogonalization (shared with `baozi-export-gltf`).
+  - Added `baozi_core::lower_bezier_to_cubic_spline` (with `DerivativeOverflow` and `PrecisionLoss`
+    guards), `SanitizeAnimations::for_character()`, `SanitizeAnimations::with_lower_bezier_to_cubic_spline`,
+    sub-interval marker deduplication, and quantized `CUBICSPLINE` export for `Bezier` channels
+    (including matching `SparseMorphWeight` tracks) in `baozi-export-gltf`.
+  - Added `Scene::nodes_preorder()`, O(N) `Skin::joint_parents()`, `VrmHumanoid::STANDARD_V1_BONES`
+    (all 55 VRM 1.0 standard bone names), `Pipeline::for_character(space)`, and the
+    [Host engine integration best practices guide](docs/guides/host-integration.md).
   - Enabled `SANITIZE_ANIMATIONS | BAKE_EULER_ROTATIONS` in `Pipeline::for_gpu`.
 
 ### Fixed

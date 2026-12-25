@@ -1,8 +1,10 @@
 use crate::{MeshInstanceId, MetadataMap, NodeId, Quat};
 
+mod bezier;
 mod euler;
 mod pointer;
 
+pub use bezier::{BezierLowerError, lower_bezier_to_cubic_spline};
 pub use euler::{
     DEFAULT_EULER_MAX_CHORD_ERROR, DEFAULT_EULER_MAX_KEYS, EulerBakeConfig, EulerBakeError,
     LoweredEulerChannel, lower_euler_rotation_channel,
