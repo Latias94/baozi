@@ -23,6 +23,7 @@ pub(crate) struct RawV0MaterialProperty {
     #[allow(dead_code)]
     pub(crate) name: Option<String>,
     pub(crate) shader: Option<String>,
+    #[serde(default, deserialize_with = "integer::optional_signed")]
     pub(crate) render_queue: Option<i32>,
     #[serde(default)]
     pub(crate) float_properties: Option<HashMap<String, f32>>,
@@ -145,9 +146,18 @@ pub(crate) fn apply(
             material.alpha_mode = AlphaMode::Mask { cutoff };
             return apply_unlit_textures(props, material);
         }
-        "VRM/UnlitTransparent" | "VRM/UnlitTransparentZWrite" => {
+        "VRM/UnlitTransparent" => {
             material.shading_model = ShadingModel::Unlit;
             material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+            return apply_unlit_textures(props, material);
+        }
+        "VRM/UnlitTransparentZWrite" => {
+            material.shading_model = ShadingModel::Unlit;
+            material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+            material.metadata.insert(
+                "vrm0_transparent_with_z_write".into(),
+                MetadataValue::Bool(true),
+            );
             return apply_unlit_textures(props, material);
         }
         "VRM/MToon" => {}
@@ -301,9 +311,10 @@ pub(crate) fn apply(
     if let Some(queue) = props.render_queue
         && matches!(material.alpha_mode, AlphaMode::Blend(_))
     {
-        let base = if transparent_with_z_write { 2501 } else { 3000 };
+        let base: i64 = if transparent_with_z_write { 2501 } else { 3000 };
         let range = toon.render_queue_offset_range(material.alpha_mode);
-        let offset = (queue - base).clamp(*range.start(), *range.end());
+        let offset = (i64::from(queue) - base)
+            .clamp(i64::from(*range.start()), i64::from(*range.end())) as i32;
         toon.render_queue_offset = offset;
         if offset != 0 {
             mtoon_meta.insert(

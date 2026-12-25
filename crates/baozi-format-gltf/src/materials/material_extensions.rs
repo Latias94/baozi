@@ -361,31 +361,59 @@ struct RawMtoon {
     transparent_with_z_write: Option<bool>,
     #[serde(default, deserialize_with = "crate::integer::optional_signed")]
     render_queue_offset_number: Option<i32>,
-    shade_color_factor: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_f64_array")]
+    shade_color_factor: Option<[f64; 3]>,
     shade_multiply_texture: Option<RawTextureInfo>,
-    shading_shift_factor: Option<f32>,
+    shading_shift_factor: Option<crate::vrm::FiniteF32>,
     shading_shift_texture: Option<RawTextureInfo>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_unit_f32")]
     shading_toony_factor: Option<f32>,
     #[serde(default, deserialize_with = "crate::vrm::optional_unit_f32")]
     gi_equalization_factor: Option<f32>,
-    matcap_factor: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_f64_array")]
+    matcap_factor: Option<[f64; 3]>,
     matcap_texture: Option<RawTextureInfo>,
-    parametric_rim_color_factor: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_f64_array")]
+    parametric_rim_color_factor: Option<[f64; 3]>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_nonnegative_f32")]
     parametric_rim_fresnel_power_factor: Option<f32>,
-    parametric_rim_lift_factor: Option<f32>,
+    parametric_rim_lift_factor: Option<crate::vrm::FiniteF32>,
     rim_multiply_texture: Option<RawTextureInfo>,
     #[serde(default, deserialize_with = "crate::vrm::optional_unit_f32")]
     rim_lighting_mix_factor: Option<f32>,
     outline_width_mode: Option<RawOutlineWidthMode>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_nonnegative_f32")]
     outline_width_factor: Option<f32>,
     outline_width_multiply_texture: Option<RawTextureInfo>,
-    outline_color_factor: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_f64_array")]
+    outline_color_factor: Option<[f64; 3]>,
     #[serde(default, deserialize_with = "crate::vrm::optional_unit_f32")]
     outline_lighting_mix_factor: Option<f32>,
     uv_animation_mask_texture: Option<RawTextureInfo>,
     uv_animation_scroll_x_speed_factor: Option<crate::vrm::FiniteF32>,
     uv_animation_scroll_y_speed_factor: Option<crate::vrm::FiniteF32>,
     uv_animation_rotation_speed_factor: Option<crate::vrm::FiniteF32>,
+}
+
+#[cfg(feature = "vrm")]
+fn mtoon_rgb(
+    raw: Option<[f64; 3]>,
+    default: [f32; 3],
+    field: &str,
+    ctx: &mut ImportContext<'_>,
+) -> Result<[f32; 3], ImportError> {
+    let Some(values) = raw else {
+        return Ok(default);
+    };
+    if values.into_iter().all(|c| (0.0..=1.0).contains(&c)) {
+        return Ok(values.map(|c| c as f32));
+    }
+    ctx.recover(
+        "vrm.mtoon_color",
+        format!("VRMC_materials_mtoon {field} channels must be in [0, 1]; clamped"),
+        None,
+    )?;
+    Ok(values.map(|c| c.clamp(0.0, 1.0) as f32))
 }
 
 #[cfg(feature = "vrm")]
@@ -410,16 +438,26 @@ fn read_mtoon(
     };
     crate::vrm::check_spec_version(NAME, &raw.spec_version)?;
     let mut toon = ToonFactors::default();
-    toon.shade_color = raw.shade_color_factor.unwrap_or(toon.shade_color);
-    toon.shading_shift = raw.shading_shift_factor.unwrap_or_default();
+    toon.shade_color = mtoon_rgb(
+        raw.shade_color_factor,
+        toon.shade_color,
+        "shadeColorFactor",
+        ctx,
+    )?;
+    toon.shading_shift = raw.shading_shift_factor.map_or(0.0, |v| v.0);
     toon.shading_toony = raw.shading_toony_factor.unwrap_or(toon.shading_toony);
     if let Some(gi) = raw.gi_equalization_factor {
         toon.gi_equalization = gi;
     }
-    toon.matcap_color = raw.matcap_factor.unwrap_or(toon.matcap_color);
-    toon.rim_color = raw.parametric_rim_color_factor.unwrap_or(toon.rim_color);
+    toon.matcap_color = mtoon_rgb(raw.matcap_factor, toon.matcap_color, "matcapFactor", ctx)?;
+    toon.rim_color = mtoon_rgb(
+        raw.parametric_rim_color_factor,
+        toon.rim_color,
+        "parametricRimColorFactor",
+        ctx,
+    )?;
     toon.rim_fresnel_power = raw.parametric_rim_fresnel_power_factor.unwrap_or(5.0);
-    toon.rim_lift = raw.parametric_rim_lift_factor.unwrap_or_default();
+    toon.rim_lift = raw.parametric_rim_lift_factor.map_or(0.0, |v| v.0);
     if let Some(mix) = raw.rim_lighting_mix_factor {
         toon.rim_lighting_mix = mix;
     }
@@ -429,7 +467,12 @@ fn read_mtoon(
         Some(RawOutlineWidthMode::ScreenCoordinates) => ToonOutlineWidthMode::ScreenCoordinates,
     };
     toon.outline_width = raw.outline_width_factor.unwrap_or_default();
-    toon.outline_color = raw.outline_color_factor.unwrap_or(toon.outline_color);
+    toon.outline_color = mtoon_rgb(
+        raw.outline_color_factor,
+        toon.outline_color,
+        "outlineColorFactor",
+        ctx,
+    )?;
     if let Some(mix) = raw.outline_lighting_mix_factor {
         toon.outline_lighting_mix = mix;
     }

@@ -212,6 +212,16 @@ pub(super) fn write<'scene>(
 
     if row.model == Model::Unlit {
         row.extensions.entry(UNLIT).or_default();
+        if material.metadata.get("vrm0_transparent_with_z_write")
+            == Some(&MetadataValue::Bool(true))
+        {
+            builder.ctx.warn_loss(
+                "gltf.material_alpha",
+                format!(
+                    "{location} cannot represent VRM/UnlitTransparentZWrite depth-write semantics in KHR_materials_unlit"
+                ),
+            )?;
+        }
     }
     if row.model == Model::SpecGloss || material.pbr_specular_glossiness.is_some() {
         let factors = material.pbr_specular_glossiness.unwrap_or_default();

@@ -45,30 +45,38 @@ fn collider(
 ) -> Result<(Value, Option<Value>), ExportError> {
     let mut output = object(ctx, &value.metadata)?;
     let extended = if is_v1 && value.uses_extended_collider() {
-        // Preserve any authored core fallback shape; synthesize a non-interfering fallback
-        // sphere only when the collider has no authored core fallback.
-        if let Some(fallback) = &value.extended_fallback {
-            let core_shape = shape_object(ctx, fallback, false)?;
-            field(&mut output, "shape", Value::Object(core_shape));
-        } else {
-            field(
-                &mut output,
-                "shape",
-                json!({
-                    "sphere": {
-                        "offset": [0.0, -10000.0, 0.0],
-                        "radius": 0.0
-                    }
-                }),
-            );
-        }
-        let shape = shape_object(ctx, &value.shape, true)?;
         let mut ext = match &value.extended_metadata {
             Some(meta) => object(ctx, meta)?,
             None => Map::new(),
         };
         field(&mut ext, "specVersion", "1.0");
-        field(&mut ext, "shape", Value::Object(shape));
+        if value.extended_fallback.is_none() && !value.shape.is_extended() {
+            // Original collider omitted `VRMC_springBone_extended_collider.shape` and relied
+            // on the core sphere/capsule shape; round-trip both without synthesizing a dummy fallback.
+            let core_shape = shape_object(ctx, &value.shape, false)?;
+            field(&mut output, "shape", Value::Object(core_shape));
+            ext.remove("shape");
+        } else {
+            // Preserve any authored core fallback shape; synthesize a non-interfering fallback
+            // sphere only when the collider has no authored core fallback.
+            if let Some(fallback) = &value.extended_fallback {
+                let core_shape = shape_object(ctx, fallback, false)?;
+                field(&mut output, "shape", Value::Object(core_shape));
+            } else {
+                field(
+                    &mut output,
+                    "shape",
+                    json!({
+                        "sphere": {
+                            "offset": [0.0, -10000.0, 0.0],
+                            "radius": 0.0
+                        }
+                    }),
+                );
+            }
+            let shape = shape_object(ctx, &value.shape, true)?;
+            field(&mut ext, "shape", Value::Object(shape));
+        }
         Some(Value::Object(ext))
     } else {
         let shape = shape_object(ctx, &value.shape, !is_v1)?;
@@ -170,10 +178,21 @@ fn plane_object(ctx: &mut ExportContext<'_>, value: &VrmPlane) -> Result<Value, 
         "offset",
         (value.offset != [0.0; 3]).then(|| json!(value.offset)),
     );
+    let [nx, ny, nz] = value.normal.map(f64::from);
+    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+    let normal = if len > 0.0 && len.is_finite() && (len - 1.0).abs() > 1e-4 {
+        ctx.warn_loss(
+            "gltf.vrm_spring_bone",
+            "normalized non-unit VRMC_springBone_extended_collider plane normal during glTF export",
+        )?;
+        [(nx / len) as f32, (ny / len) as f32, (nz / len) as f32]
+    } else {
+        value.normal
+    };
     optional(
         &mut output,
         "normal",
-        (value.normal != [0.0, 0.0, 1.0]).then(|| json!(value.normal)),
+        (normal != [0.0, 0.0, 1.0]).then(|| json!(normal)),
     );
     Ok(Value::Object(output))
 }

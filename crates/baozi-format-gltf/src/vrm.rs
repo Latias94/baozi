@@ -10,12 +10,14 @@ pub(crate) mod v0_materials;
 mod value;
 
 pub use baozi_core::vrm::*;
-pub(crate) use value::{FiniteF32, optional_unit_f32, read_payload};
+pub(crate) use value::{
+    FiniteF32, optional_f64_array, optional_nonnegative_f32, optional_unit_f32, read_payload,
+};
 
-use std::mem::size_of;
+use std::{cell::RefCell, mem::size_of};
 
 use baozi_core::{ImageId, MaterialId, MetadataMap, NodeId, Scene};
-use baozi_import::{Diagnostic, ImportContext, ImportError};
+use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
 use serde::de::DeserializeOwned;
 
 use crate::{
@@ -72,12 +74,17 @@ pub(crate) fn read(
     {
         v0::read(raw.get(), doc, ctx)?
     } else {
-        let (profile, thumbnail_source) = avatar::read(&Reader { doc, budget, ctx })?;
+        let reader = Reader::new(doc, budget, ctx);
+        let (profile, thumbnail_source) = avatar::read(&reader)?;
+        let warnings = reader.into_warnings();
+        for warning in warnings {
+            ctx.warn(warning);
+        }
         let mut data = VrmData::new(VrmSpecVersion::V1);
         data.avatar = profile;
         (data, thumbnail_source)
     };
-    let reader = Reader { doc, budget, ctx };
+    let reader = Reader::new(doc, budget, ctx);
     let avatar_extension = if data.spec_version == VrmSpecVersion::V0 {
         v0::NAME
     } else {
@@ -149,6 +156,10 @@ pub(crate) fn read(
         "VRM constraint source node",
         constraints::NAME,
     )?;
+    let reader_warnings = reader.into_warnings();
+    for warning in reader_warnings {
+        ctx.warn(warning);
+    }
 
     // All references above still belong to the source-document index space. Map them
     // into the destination arenas before making the VRM data available on the scene.
@@ -191,9 +202,49 @@ struct Reader<'a, 'ctx> {
     doc: &'a Document,
     budget: &'a DecodeBudget,
     ctx: &'a ImportContext<'ctx>,
+    warnings: RefCell<Vec<Diagnostic>>,
 }
 
-impl Reader<'_, '_> {
+impl<'a, 'ctx> Reader<'a, 'ctx> {
+    fn new(doc: &'a Document, budget: &'a DecodeBudget, ctx: &'a ImportContext<'ctx>) -> Self {
+        Self {
+            doc,
+            budget,
+            ctx,
+            warnings: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn into_warnings(self) -> Vec<Diagnostic> {
+        self.warnings.into_inner()
+    }
+
+    fn recover(&self, code: &'static str, message: impl Into<String>) -> Result<(), ImportError> {
+        let message = message.into();
+        if self.ctx.mode() == ImportMode::Strict {
+            return Err(ImportError::invalid_data(message));
+        }
+        self.warnings
+            .borrow_mut()
+            .push(Diagnostic::warning(code, message));
+        Ok(())
+    }
+
+    fn check_nonempty_opt<T>(
+        &self,
+        values: Option<Vec<T>>,
+        code: &'static str,
+        label: &str,
+    ) -> Result<Vec<T>, ImportError> {
+        match values {
+            None => Ok(Vec::new()),
+            Some(list) if !list.is_empty() => Ok(list),
+            Some(_) => {
+                self.recover(code, format!("{label} must not be empty when present"))?;
+                Ok(Vec::new())
+            }
+        }
+    }
     fn payload<T: DeserializeOwned>(
         &self,
         extensions: Option<&Extensions>,

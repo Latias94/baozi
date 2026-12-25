@@ -61,7 +61,27 @@ pub(super) fn write(
         let has_required_meta = avatar.meta.as_ref().is_some_and(|meta| {
             meta.name.as_deref().is_some_and(|s| !s.is_empty())
                 && !meta.authors.is_empty()
+                && meta.authors.iter().all(|a| !a.is_empty())
                 && meta.license_url.as_deref().is_some_and(|s| !s.is_empty())
+                && meta.avatar_permission.as_deref().is_none_or(|v| {
+                    matches!(
+                        v,
+                        "onlyAuthor" | "onlySeparatelyLicensedPerson" | "everyone"
+                    )
+                })
+                && meta.commercial_usage.as_deref().is_none_or(|v| {
+                    matches!(v, "personalNonProfit" | "personalProfit" | "corporation")
+                })
+                && meta
+                    .credit_notation
+                    .as_deref()
+                    .is_none_or(|v| matches!(v, "required" | "unnecessary"))
+                && meta.modification.as_deref().is_none_or(|v| {
+                    matches!(
+                        v,
+                        "prohibited" | "allowModification" | "allowModificationRedistribution"
+                    )
+                })
         });
         let use_extension = is_v1 && avatar.humanoid.is_some() && has_required_meta;
         let (payload, missing) = avatar::write(builder.ctx, avatar, &ids, !use_extension)?;

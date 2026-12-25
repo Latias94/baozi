@@ -36,10 +36,6 @@ impl TryFrom<f64> for FiniteF32 {
     }
 }
 
-pub(super) fn finite_f32<'de, D: Deserializer<'de>>(input: D) -> Result<f32, D::Error> {
-    FiniteF32::deserialize(input).map(|value| value.0)
-}
-
 pub(super) fn optional_finite_f32<'de, D: Deserializer<'de>>(
     input: D,
 ) -> Result<Option<f32>, D::Error> {
@@ -69,6 +65,18 @@ pub(super) fn nonnegative_f32<'de, D: Deserializer<'de>>(input: D) -> Result<f32
     ranged_f32(input, 0.0..=f64::MAX, "VRM value must be nonnegative")
 }
 
+pub(crate) fn optional_nonnegative_f32<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<f32>, D::Error> {
+    struct NonNegF32(f32);
+    impl<'de> Deserialize<'de> for NonNegF32 {
+        fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+            nonnegative_f32(input).map(Self)
+        }
+    }
+    Option::<NonNegF32>::deserialize(input).map(|value| value.map(|value| value.0))
+}
+
 pub(super) fn unit_f32<'de, D: Deserializer<'de>>(input: D) -> Result<f32, D::Error> {
     ranged_f32(input, 0.0..=1.0, "VRM value must be in [0, 1]")
 }
@@ -83,6 +91,38 @@ pub(crate) fn optional_unit_f32<'de, D: Deserializer<'de>>(
         }
     }
     Option::<UnitF32>::deserialize(input).map(|value| value.map(|value| value.0))
+}
+
+pub(super) fn optional_look_at_input_max_f32<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<f32>, D::Error> {
+    struct LookAtMaxF32(f32);
+    impl<'de> Deserialize<'de> for LookAtMaxF32 {
+        fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+            ranged_f32(
+                input,
+                0.0..=180.0,
+                "VRM lookAt inputMaxValue must be in [0, 180]",
+            )
+            .map(Self)
+        }
+    }
+    Option::<LookAtMaxF32>::deserialize(input).map(|value| value.map(|value| value.0))
+}
+
+pub(crate) fn optional_f64_array<'de, const N: usize, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<[f64; N]>, D::Error>
+where
+    [f64; N]: Deserialize<'de>,
+{
+    let Some(values) = Option::<[f64; N]>::deserialize(input)? else {
+        return Ok(None);
+    };
+    if !values.into_iter().all(|v| (v as f32).is_finite()) {
+        return Err(de::Error::custom("expected finite f32 values"));
+    }
+    Ok(Some(values))
 }
 
 fn ranged_f32<'de, D: Deserializer<'de>>(

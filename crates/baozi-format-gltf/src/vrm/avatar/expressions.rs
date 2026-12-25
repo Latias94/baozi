@@ -11,11 +11,32 @@ use super::super::{
     Reader, VrmExpression, VrmExpressionOverride, VrmExpressions, VrmMaterialColorBind,
     VrmMaterialColorKind, VrmMorphTargetBind, VrmTextureTransformBind,
     value::{
-        PayloadScratch, RawEntries, custom_entries, finite_array, finite_f32, named_entries,
-        remove_keys, take_object,
+        PayloadScratch, RawEntries, custom_entries, finite_array, named_entries, remove_keys,
+        take_object, unit_f32,
     },
 };
 use crate::{integer, schema::item};
+
+const VRM1_PRESET_EXPRESSIONS: &[&str] = &[
+    "happy",
+    "angry",
+    "sad",
+    "relaxed",
+    "surprised",
+    "aa",
+    "ih",
+    "ou",
+    "ee",
+    "oh",
+    "blink",
+    "blinkLeft",
+    "blinkRight",
+    "lookUp",
+    "lookDown",
+    "lookLeft",
+    "lookRight",
+    "neutral",
+];
 
 #[derive(Deserialize)]
 #[serde(rename = "VrmExpressions")]
@@ -43,6 +64,7 @@ impl RawExpressions {
             reader,
             scratch,
             &mut morph_target_counts,
+            false,
         )?;
         expressions.custom = convert_group(
             self.custom,
@@ -50,6 +72,7 @@ impl RawExpressions {
             reader,
             scratch,
             &mut morph_target_counts,
+            true,
         )?;
         if !preset_metadata.is_empty() {
             metadata.insert("preset".into(), MetadataValue::Map(preset_metadata));
@@ -66,6 +89,7 @@ fn convert_group(
     reader: &Reader<'_, '_>,
     scratch: &mut PayloadScratch,
     morph_target_counts: &mut HashMap<usize, usize>,
+    is_custom: bool,
 ) -> Result<BTreeMap<String, VrmExpression>, ImportError> {
     reader
         .budget
@@ -73,14 +97,32 @@ fn convert_group(
     let mut expressions = BTreeMap::new();
     for (name, raw) in entries.into_rows() {
         reader.ctx.check_cancelled()?;
-        scratch.retain(&[(name.capacity(), 1)])?;
-        let expression = raw.convert(
-            take_object(metadata, &name),
-            reader,
-            scratch,
-            morph_target_counts,
-        )?;
-        expressions.insert(name, expression);
+        let entry_meta = take_object(metadata, &name);
+        let target_name = if is_custom && VRM1_PRESET_EXPRESSIONS.contains(&name.as_str()) {
+            reader.recover(
+                "vrm.expression_custom_reserved_name",
+                format!("VRMC_vrm expressions.custom must not use reserved preset name {name:?}"),
+            )?;
+            let mut suffix = 0usize;
+            loop {
+                let candidate = if suffix == 0 {
+                    format!("{name}_custom")
+                } else {
+                    format!("{name}_custom_{suffix}")
+                };
+                if !expressions.contains_key(&candidate)
+                    && !VRM1_PRESET_EXPRESSIONS.contains(&candidate.as_str())
+                {
+                    break candidate;
+                }
+                suffix += 1;
+            }
+        } else {
+            name
+        };
+        scratch.retain(&[(target_name.capacity(), 1)])?;
+        let expression = raw.convert(entry_meta, reader, scratch, morph_target_counts)?;
+        expressions.insert(target_name, expression);
     }
     Ok(expressions)
 }
@@ -89,11 +131,11 @@ fn convert_group(
 #[serde(rename = "VrmExpression", rename_all = "camelCase")]
 struct RawExpression {
     #[serde(default)]
-    morph_target_binds: Vec<RawMorphTargetBind>,
+    morph_target_binds: Option<Vec<RawMorphTargetBind>>,
     #[serde(default)]
-    material_color_binds: Vec<RawMaterialColorBind>,
+    material_color_binds: Option<Vec<RawMaterialColorBind>>,
     #[serde(default)]
-    texture_transform_binds: Vec<RawTextureTransformBind>,
+    texture_transform_binds: Option<Vec<RawTextureTransformBind>>,
     #[serde(default)]
     is_binary: bool,
     #[serde(default)]
@@ -112,21 +154,36 @@ impl RawExpression {
         scratch: &mut PayloadScratch,
         morph_target_counts: &mut HashMap<usize, usize>,
     ) -> Result<VrmExpression, ImportError> {
+        let morph_binds = reader.check_nonempty_opt(
+            self.morph_target_binds,
+            "vrm.avatar_empty_array",
+            "VRMC_vrm expression morphTargetBinds",
+        )?;
+        let color_binds = reader.check_nonempty_opt(
+            self.material_color_binds,
+            "vrm.avatar_empty_array",
+            "VRMC_vrm expression materialColorBinds",
+        )?;
+        let uv_binds = reader.check_nonempty_opt(
+            self.texture_transform_binds,
+            "vrm.avatar_empty_array",
+            "VRMC_vrm expression textureTransformBinds",
+        )?;
         let mut expression = VrmExpression::default();
         expression.morph_target_binds = reader.rows(
-            self.morph_target_binds,
+            morph_binds,
             &mut metadata,
             "morphTargetBinds",
             |raw, metadata| raw.convert(metadata, reader, scratch, morph_target_counts),
         )?;
         expression.material_color_binds = reader.rows(
-            self.material_color_binds,
+            color_binds,
             &mut metadata,
             "materialColorBinds",
             |raw, metadata| raw.convert(metadata, reader, scratch),
         )?;
         expression.texture_transform_binds = reader.rows(
-            self.texture_transform_binds,
+            uv_binds,
             &mut metadata,
             "textureTransformBinds",
             |raw, metadata| raw.convert(metadata, reader, scratch),
@@ -176,7 +233,7 @@ struct RawMorphTargetBind {
     node: u32,
     #[serde(deserialize_with = "integer::deserialize")]
     index: u32,
-    #[serde(deserialize_with = "finite_f32")]
+    #[serde(deserialize_with = "unit_f32")]
     weight: f32,
 }
 

@@ -336,14 +336,26 @@ fn check_extensions(
     let strict = ctx.mode() == ImportMode::Strict;
     let used = doc.extensions_used.iter().flatten();
     let required = doc.extensions_required.iter().flatten();
-    let has_declarations_to_check =
-        doc.extensions_required.is_some() || !present_supported.is_empty();
-    let used_names: HashSet<&str> = if strict && has_declarations_to_check {
-        used.clone().map(String::as_str).collect()
-    } else {
-        HashSet::new()
-    };
+    let mut used_names: HashSet<&str> = HashSet::new();
+    for name in used.clone() {
+        if !used_names.insert(name.as_str()) {
+            ctx.recover(
+                "gltf.duplicate_extension",
+                format!("duplicate glTF extension {name:?} in extensionsUsed"),
+                None,
+            )?;
+        }
+    }
+    let mut required_names: HashSet<&str> = HashSet::new();
     for name in required {
+        if !required_names.insert(name.as_str()) {
+            ctx.recover(
+                "gltf.duplicate_extension",
+                format!("duplicate glTF extension {name:?} in extensionsRequired"),
+                None,
+            )?;
+            continue;
+        }
         if !supports_extension(name) && !custom.contains(name) {
             return Err(ImportError::invalid_data(format!(
                 "unsupported required glTF extension {name}"

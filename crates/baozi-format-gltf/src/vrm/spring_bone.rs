@@ -32,9 +32,9 @@ struct RawSpringBone {
     #[serde(default, deserialize_with = "nonempty_vec")]
     colliders: Vec<RawCollider>,
     #[serde(default)]
-    collider_groups: Vec<RawColliderGroup>,
+    collider_groups: Option<Vec<RawColliderGroup>>,
     #[serde(default)]
-    springs: Vec<RawSpring>,
+    springs: Option<Vec<RawSpring>>,
 }
 
 impl RawSpringBone {
@@ -45,10 +45,20 @@ impl RawSpringBone {
         scratch: &mut PayloadScratch,
     ) -> Result<VrmSpringBone, ImportError> {
         check_spec_version(NAME, &self.spec_version)?;
+        let collider_groups = reader.check_nonempty_opt(
+            self.collider_groups,
+            "vrm.spring_empty_array",
+            "VRMC_springBone colliderGroups",
+        )?;
+        let springs = reader.check_nonempty_opt(
+            self.springs,
+            "vrm.spring_empty_array",
+            "VRMC_springBone springs",
+        )?;
         // Spring links address the group table, and group links address the
         // collider table. Neither is indexed by the node that owns a collider.
         let collider_count = self.colliders.len();
-        let group_count = self.collider_groups.len();
+        let group_count = collider_groups.len();
         scratch.retain(&[(self.spec_version.capacity(), 1)])?;
         let mut spring_bone = VrmSpringBone::new(self.spec_version);
         spring_bone.colliders = reader.rows(
@@ -58,15 +68,14 @@ impl RawSpringBone {
             |raw, metadata| raw.convert(metadata, reader, scratch),
         )?;
         spring_bone.collider_groups = reader.rows(
-            self.collider_groups,
+            collider_groups,
             &mut metadata,
             "colliderGroups",
             |raw, metadata| raw.convert(metadata, collider_count, reader, scratch),
         )?;
-        spring_bone.springs =
-            reader.rows(self.springs, &mut metadata, "springs", |raw, metadata| {
-                raw.convert(metadata, group_count, reader, scratch)
-            })?;
+        spring_bone.springs = reader.rows(springs, &mut metadata, "springs", |raw, metadata| {
+            raw.convert(metadata, group_count, reader, scratch)
+        })?;
         metadata.remove("specVersion");
         scratch.retain_metadata(&metadata, reader.ctx)?;
         spring_bone.metadata = metadata;
@@ -96,7 +105,8 @@ struct RawColliderExtensions {
 #[serde(rename = "VrmExtendedCollider", rename_all = "camelCase")]
 struct RawExtendedCollider {
     spec_version: String,
-    shape: RawExtendedColliderShape,
+    #[serde(default)]
+    shape: Option<RawExtendedColliderShape>,
 }
 
 #[derive(Deserialize)]
@@ -189,15 +199,30 @@ impl RawCollider {
             let ext_meta = extended_meta.ok_or_else(|| {
                 ImportError::invalid_data(format!("{EXTENDED_COLLIDER} must be a JSON object"))
             })?;
-            let fallback = match self.shape {
-                Some(fallback) if fallback.sphere.is_some() || fallback.capsule.is_some() => {
-                    let fb_meta = fallback_meta.unwrap_or_default();
-                    Some(fallback.convert(fb_meta, reader, scratch)?)
+            let core_shape = match (self.shape, fallback_meta) {
+                (Some(core), Some(fb_meta)) if core.sphere.is_some() != core.capsule.is_some() => {
+                    Some(core.convert(fb_meta, reader, scratch)?)
                 }
-                _ => None,
+                _ => {
+                    reader.recover(
+                        "vrm.spring_collider_fallback",
+                        "VRMC_springBone collider requires a valid core sphere or capsule shape alongside VRMC_springBone_extended_collider",
+                    )?;
+                    None
+                }
             };
-            let (shape, retained_ext_meta) = extended.convert(ext_meta, reader, scratch)?;
-            (shape, fallback, Some(retained_ext_meta))
+            let (ext_shape, retained_ext_meta) = extended.convert(ext_meta, reader, scratch)?;
+            match ext_shape {
+                Some(active_shape) => (active_shape, core_shape, Some(retained_ext_meta)),
+                None => {
+                    let core = core_shape.ok_or_else(|| {
+                        ImportError::invalid_data(
+                            "VRMC_springBone collider requires a core shape when VRMC_springBone_extended_collider omits shape",
+                        )
+                    })?;
+                    (core, None, Some(retained_ext_meta))
+                }
+            }
         } else {
             let fallback = self.shape.ok_or_else(|| {
                 ImportError::invalid_data("VRMC_springBone collider requires a shape")
@@ -223,20 +248,23 @@ impl RawExtendedCollider {
         mut metadata: MetadataMap,
         reader: &Reader<'_, '_>,
         scratch: &mut PayloadScratch,
-    ) -> Result<(VrmColliderShape, MetadataMap), ImportError> {
+    ) -> Result<(Option<VrmColliderShape>, MetadataMap), ImportError> {
         check_spec_version(EXTENDED_COLLIDER, &self.spec_version)?;
         let shape_meta = take_checked_object(
             &mut metadata,
             "shape",
             "VRMC_springBone_extended_collider shape",
-        )?
-        .ok_or_else(|| {
-            ImportError::invalid_data(
-                "VRMC_springBone_extended_collider shape must be a JSON object",
-            )
-        })?;
+        )?;
         metadata.remove("specVersion");
-        let shape = self.shape.convert(shape_meta, reader, scratch)?;
+        let shape = match (self.shape, shape_meta) {
+            (Some(raw_shape), Some(meta)) => Some(raw_shape.convert(meta, reader, scratch)?),
+            (None, None) => None,
+            _ => {
+                return Err(ImportError::invalid_data(
+                    "VRMC_springBone_extended_collider shape must be a JSON object",
+                ));
+            }
+        };
         scratch.retain_metadata(&metadata, reader.ctx)?;
         Ok((shape, metadata))
     }
@@ -309,18 +337,26 @@ impl RawExtendedColliderShape {
                         "VRMC_springBone_extended_collider plane must be a JSON object",
                     )
                 })?;
-                let peak = raw
-                    .normal
-                    .into_iter()
-                    .map(|v| f64::from(v).abs())
-                    .fold(0.0_f64, f64::max);
-                if peak == 0.0 || !peak.is_finite() {
+                let [nx, ny, nz] = raw.normal.map(f64::from);
+                let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                if len == 0.0 || !len.is_finite() {
                     return Err(ImportError::invalid_data(
                         "VRMC_springBone_extended_collider plane normal must be nonzero",
                     ));
                 }
+                let normal = if (len - 1.0).abs() > 1e-3 {
+                    reader.recover(
+                        "vrm.plane_normal",
+                        format!(
+                            "VRMC_springBone_extended_collider plane normal must be unit length (got length {len:.6}); normalized"
+                        ),
+                    )?;
+                    [(nx / len) as f32, (ny / len) as f32, (nz / len) as f32]
+                } else {
+                    raw.normal
+                };
                 remove_keys(&mut m, &["offset", "normal"]);
-                let mut out = VrmPlane::new(raw.offset, raw.normal);
+                let mut out = VrmPlane::new(raw.offset, normal);
                 out.metadata = m;
                 Ok::<_, ImportError>(out)
             })
@@ -460,8 +496,8 @@ struct RawSpring {
     name: Option<String>,
     #[serde(deserialize_with = "nonempty_vec")]
     joints: Vec<RawSpringJoint>,
-    #[serde(default, deserialize_with = "indices")]
-    collider_groups: Vec<u32>,
+    #[serde(default, deserialize_with = "optional_indices")]
+    collider_groups: Option<Vec<u32>>,
     #[serde(default, deserialize_with = "integer::optional")]
     center: Option<u32>,
 }
@@ -474,9 +510,14 @@ impl RawSpring {
         reader: &Reader<'_, '_>,
         scratch: &mut PayloadScratch,
     ) -> Result<VrmSpring, ImportError> {
+        let collider_groups = reader.check_nonempty_opt(
+            self.collider_groups,
+            "vrm.spring_empty_array",
+            "VRMC_springBone spring colliderGroups",
+        )?;
         check_links(
             reader,
-            &self.collider_groups,
+            &collider_groups,
             group_count,
             "VRM spring collider group",
         )?;
@@ -487,13 +528,13 @@ impl RawSpring {
         })?;
         scratch.retain(&[
             (self.name.as_ref().map_or(0, String::capacity), 1),
-            (self.collider_groups.capacity(), size_of::<u32>()),
+            (collider_groups.capacity(), size_of::<u32>()),
         ])?;
         remove_keys(&mut metadata, &["name", "colliderGroups", "center"]);
         scratch.retain_metadata(&metadata, reader.ctx)?;
         let mut spring = VrmSpring::new(joints);
         spring.name = self.name;
-        spring.collider_groups = self.collider_groups;
+        spring.collider_groups = collider_groups;
         // VRM 1.0 omits center instead of using the legacy -1 sentinel.
         // It must be the first joint or an ancestor, not on or below another chain.
         spring.center = self.center.map(NodeId);
@@ -580,6 +621,16 @@ fn nonempty_vec<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 fn nonempty_indices<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<u32>, D::Error> {
     require_nonempty(indices(input)?)
+}
+
+fn optional_indices<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Vec<u32>>, D::Error> {
+    struct IndicesVec(Vec<u32>);
+    impl<'de> Deserialize<'de> for IndicesVec {
+        fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+            indices(input).map(Self)
+        }
+    }
+    Option::<IndicesVec>::deserialize(input).map(|value| value.map(|v| v.0))
 }
 
 fn indices<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<u32>, D::Error> {

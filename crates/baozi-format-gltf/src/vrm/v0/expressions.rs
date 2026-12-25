@@ -34,7 +34,7 @@ struct RawV0BlendShapeBind {
     mesh: Option<usize>,
     #[serde(default, deserialize_with = "sentinel_index")]
     index: Option<usize>,
-    weight: Option<f32>,
+    weight: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +88,7 @@ pub(super) fn convert_expressions(
                     continue;
                 }
             }
-            let weight = (raw_weight / 100.0).clamp(0.0, 1.0);
+            let weight = (raw_weight / 100.0).clamp(0.0, 1.0) as f32;
             if let Some(nodes_for_mesh) = mesh_nodes.get(&mesh_index) {
                 for &node_index in nodes_for_mesh {
                     expr.morph_target_binds.push(VrmMorphTargetBind::new(

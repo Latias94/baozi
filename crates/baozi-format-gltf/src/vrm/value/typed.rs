@@ -90,6 +90,7 @@ impl<'a> TypedDecode<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DecodeKind {
     Inline,
+    StructObject,
     Text,
     Sequence,
     Dictionary,
@@ -157,7 +158,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Checked<'_, '_, D> {
         deserialize_tuple(len: usize) => Inline;
         deserialize_tuple_struct(name: &'static str, len: usize) => Inline;
         deserialize_map() => dictionary;
-        deserialize_struct(name: &'static str, fields: &'static [&'static str]) => Inline;
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]) => StructObject;
         deserialize_enum(name: &'static str, variants: &'static [&'static str]);
         deserialize_identifier() => inherit;
         deserialize_ignored_any();
@@ -227,6 +228,12 @@ impl<'de, V: de::Visitor<'de>> de::Visitor<'de> for Checked<'_, '_, V> {
     }
 
     fn visit_seq<A: de::SeqAccess<'de>>(self, access: A) -> Result<Self::Value, A::Error> {
+        if self.kind == DecodeKind::StructObject {
+            return Err(de::Error::invalid_type(
+                de::Unexpected::Seq,
+                &"a JSON object",
+            ));
+        }
         self.inner.visit_seq(Sequence {
             inner: self.decode.wrap(access, self.kind),
             len: 0,

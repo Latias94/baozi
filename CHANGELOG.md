@@ -11,11 +11,35 @@ publishable Rust crates share one lockstep version adhering to
 
 ### Fixed
 
-- Fixed `VRMC_springBone_extended_collider` plane collider default normal to match the VRM 1.0
-  specification (`[0.0, 0.0, 1.0]` / `+Z` instead of `[0.0, 1.0, 0.0]` / `+Y`) across
-  `VrmPlane::default()` (`baozi-core`), glTF/VRM import when `normal` is omitted
-  (`baozi-format-gltf`), and glTF/VRM export omission checks (`baozi-export-gltf`, which now
-  explicitly serializes `+Y` plane normals and omits default `+Z`).
+- **VRM 1.0 & `VRMC_springBone_extended_collider` specification conformance (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`):**
+  - Fixed `VRMC_springBone_extended_collider` plane collider default normal to match the VRM 1.0
+    specification (`[0.0, 0.0, 1.0]` / `+Z` instead of `[0.0, 1.0, 0.0]` / `+Y`) across
+    `VrmPlane::default()`, glTF/VRM import, and glTF/VRM export omission checks.
+  - Accepted legal `VRMC_springBone_extended_collider` payloads omitting optional `shape`
+    (inheriting the core collider shape and round-tripping without synthesizing a dummy fallback),
+    validated core `VRMC_springBone` collider `shape` in `Strict` mode, and enforced unit-length
+    `plane.normal` (rejecting in `Strict`, normalizing with diagnostics in `Lenient` and on export).
+  - Enforced object-only JSON decoding for VRM structs (rejecting arrays impersonating objects),
+    exact `f64`-before-`f32` range checks on VRM weights, `lookAt.inputMaxValue`, and MToon 1.0
+    RGB `[0, 1]` factors, `minItems: 1` on explicit empty VRM arrays, non-reserved
+    `expressions.custom` names, mesh-bearing `firstPerson.meshAnnotations` nodes, unique glTF
+    `extensionsUsed`/`extensionsRequired` entries in `Strict` mode, and V1 license enum guards on
+    `VRMC_vrm` export.
+- **VRM 0.x import & `NormalizeVrm` (`baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`):**
+  - Prevented signed `i32` subtraction overflow on extreme VRM 0.x `renderQueue` values (such as
+    `i32::MIN`), accepted glTF-equivalent JSON integer forms (`3000.0` / `3e3`), preserved
+    `VRM/UnlitTransparentZWrite` depth-write semantics with an explicit export loss warning for
+    `KHR_materials_unlit`, and validated VRM 0.x license enums in `Strict` mode.
+  - Made `NormalizeVrm::with_materialize_v0_spring_tails(false)` fail cleanly before mutating
+    scenes that contain legacy VRM 0.x SpringBone chains instead of leaving a self-contradictory
+    V1/0.x scene.
+- **Animation export & SpringBone evaluation (`baozi-export-gltf`, `baozi-eval`):**
+  - Quantized sparse Bézier morph timestamps to `f32` before lowering to `CubicSpline` so exported
+    Hermite tangents match the written glTF interval durations.
+  - Fixed `VrmSpringBoneSolver` inside-capsule feasible segment-interval solving, collinear external
+    sphere/capsule bone-sphere intersection, intra-chain ancestor collider transform refreshes,
+    non-uniform parent-scale plane solving with post-writeback history consistency, and
+    reflection/unit-scale equivariant degenerate collision tangents.
 
 ## [0.3.0] - 2026-12-25
 

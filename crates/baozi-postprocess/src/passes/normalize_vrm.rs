@@ -98,6 +98,15 @@ impl NormalizeVrm {
         if vrm.spec_version != VrmSpecVersion::V0 {
             return Ok(stats);
         }
+        let has_legacy_springs = vrm
+            .spring_bone
+            .as_ref()
+            .is_some_and(|spring| spring.spec_version != "1.0" && !spring.springs.is_empty());
+        if has_legacy_springs && !self.materialize_v0_spring_tails {
+            return Err(PostProcessError::invalid(
+                "cannot upgrade VRM 0.x SpringBone chains to VRM 1.0 with materialize_v0_spring_tails disabled",
+            ));
+        }
 
         // 1. Rotate VRM 0.x (-front) to match VRM 1.0 (+front) in the scene's declared basis.
         if self.rotate_v0_to_v1_front {
@@ -129,24 +138,12 @@ impl NormalizeVrm {
         }
 
         // 2. Materialize explicit 7 cm tail nodes on VRM 0.x SpringBone chains.
-        let has_legacy_springs = scene
-            .vrm
-            .as_deref()
-            .and_then(|vrm| vrm.spring_bone.as_ref())
-            .is_some_and(|spring| spring.spec_version != "1.0" && !spring.springs.is_empty());
         if has_legacy_springs {
-            if self.materialize_v0_spring_tails {
-                stats.tail_nodes_added = materialize_v0_spring_tails(scene, ctx)?;
-            } else {
-                ctx.warn(
-                    NAME,
-                    "materialize_v0_spring_tails is disabled; VRM 0.x SpringBone chains keep legacy implicit leaf tails",
-                );
-            }
+            stats.tail_nodes_added = materialize_v0_spring_tails(scene, ctx)?;
         }
 
         // 3. Reconcile remaining VRM 0.x -> VRM 1.0 schema invariants.
-        reconcile_v1_invariants(scene, self.materialize_v0_spring_tails, ctx)?;
+        reconcile_v1_invariants(scene, ctx)?;
         stats.upgraded_from_v0 = true;
         Ok(stats)
     }
@@ -404,7 +401,6 @@ fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) {
 
 fn reconcile_v1_invariants(
     scene: &mut Scene,
-    materialize_tails: bool,
     ctx: &mut PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     let worlds = scene.compute_world_transforms();
@@ -612,9 +608,7 @@ fn reconcile_v1_invariants(
     }
 
     if let Some(spring_bone) = &mut vrm.spring_bone {
-        if materialize_tails || spring_bone.springs.is_empty() {
-            spring_bone.spec_version = "1.0".into();
-        }
+        spring_bone.spec_version = "1.0".into();
         for index in invalid_centers {
             spring_bone.springs[index].center = None;
             ctx.warn(

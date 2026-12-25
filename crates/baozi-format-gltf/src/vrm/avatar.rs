@@ -15,7 +15,7 @@ use super::{
     VrmLookAtRange, VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta, check_spec_version,
     value::{
         PayloadScratch, RawEntries, named_entries, optional_finite_array, optional_finite_f32,
-        remove_keys, take_object,
+        optional_look_at_input_max_f32, remove_keys, take_object,
     },
 };
 use crate::{integer, schema::item};
@@ -133,7 +133,7 @@ struct RawMeta {
     copyright_information: Option<String>,
     contact_information: Option<String>,
     #[serde(default)]
-    references: Vec<String>,
+    references: Option<Vec<String>>,
     third_party_licenses: Option<String>,
     #[serde(default, deserialize_with = "integer::optional")]
     thumbnail_image: Option<u32>,
@@ -157,9 +157,14 @@ impl RawMeta {
         reader: &Reader<'_, '_>,
         scratch: &mut PayloadScratch,
     ) -> Result<VrmMeta, ImportError> {
+        let references = reader.check_nonempty_opt(
+            self.references,
+            "vrm.avatar_empty_array",
+            "VRMC_vrm meta.references",
+        )?;
         scratch.retain(&[
             (self.authors.capacity(), size_of::<String>()),
-            (self.references.capacity(), size_of::<String>()),
+            (references.capacity(), size_of::<String>()),
         ])?;
         let optional_strings = [
             self.name.as_ref(),
@@ -178,7 +183,7 @@ impl RawMeta {
             .into_iter()
             .flatten()
             .chain(&self.authors)
-            .chain(&self.references)
+            .chain(&references)
         {
             reader.ctx.check_cancelled()?;
             scratch.retain(&[(value.capacity(), 1)])?;
@@ -214,7 +219,7 @@ impl RawMeta {
         meta.authors = self.authors;
         meta.copyright_information = self.copyright_information;
         meta.contact_information = self.contact_information;
-        meta.references = self.references;
+        meta.references = references;
         meta.third_party_licenses = self.third_party_licenses;
         meta.license_url = self.license_url;
         meta.avatar_permission = self.avatar_permission;
@@ -282,7 +287,7 @@ struct RawHumanBone {
 #[serde(rename = "VrmFirstPerson", rename_all = "camelCase")]
 struct RawFirstPerson {
     #[serde(default)]
-    mesh_annotations: Vec<RawMeshAnnotation>,
+    mesh_annotations: Option<Vec<RawMeshAnnotation>>,
 }
 
 impl RawFirstPerson {
@@ -292,18 +297,35 @@ impl RawFirstPerson {
         reader: &Reader<'_, '_>,
         scratch: &mut PayloadScratch,
     ) -> Result<VrmFirstPerson, ImportError> {
-        let annotations = reader.rows(
+        let raw_annotations = reader.check_nonempty_opt(
             self.mesh_annotations,
+            "vrm.avatar_empty_array",
+            "VRMC_vrm firstPerson.meshAnnotations",
+        )?;
+        let converted = reader.rows(
+            raw_annotations,
             &mut metadata,
             "meshAnnotations",
             |raw, mut metadata| {
+                let source_node = item(&reader.doc.nodes, raw.node as usize, "VRM node")?;
+                if source_node.mesh.is_none() {
+                    reader.recover(
+                        "vrm.first_person_mesh",
+                        format!(
+                            "VRMC_vrm firstPerson meshAnnotation references node {} without a mesh",
+                            raw.node
+                        ),
+                    )?;
+                    return Ok(None);
+                }
                 remove_keys(&mut metadata, &["node", "type"]);
                 scratch.retain_metadata(&metadata, reader.ctx)?;
                 let mut annotation = VrmMeshAnnotation::new(NodeId(raw.node), raw.kind.into());
                 annotation.metadata = metadata;
-                Ok(annotation)
+                Ok(Some(annotation))
             },
         )?;
+        let annotations = converted.into_iter().flatten().collect();
         scratch.retain_metadata(&metadata, reader.ctx)?;
         let mut first_person = VrmFirstPerson::new(annotations);
         first_person.metadata = metadata;
@@ -401,7 +423,7 @@ impl From<RawLookAtKind> for VrmLookAtKind {
 #[derive(Deserialize)]
 #[serde(rename = "VrmLookAtRange", rename_all = "camelCase")]
 struct RawLookAtRange {
-    #[serde(default, deserialize_with = "optional_finite_f32")]
+    #[serde(default, deserialize_with = "optional_look_at_input_max_f32")]
     input_max_value: Option<f32>,
     #[serde(default, deserialize_with = "optional_finite_f32")]
     output_scale: Option<f32>,

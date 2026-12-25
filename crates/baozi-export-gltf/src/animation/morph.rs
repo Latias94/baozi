@@ -147,10 +147,43 @@ impl Group<'_> {
             && has_bezier
             && same_times(&tracks, &first.timestamps, ctx)?
         {
-            tracks
-                .iter()
-                .map(|track| baozi_core::lower_bezier_to_cubic_spline(track.channel).ok())
-                .collect()
+            // Lower Bezier tracks against the actual quantized f32 glTF timestamps so Hermite
+            // derivatives match the exported interval durations (preventing shape drift when f64
+            // times round to distinct f32 grid points). Fall back to linear resampling if f32
+            // timestamps collide or lowering overflows.
+            let mut quantized_times = Vec::with_capacity(first.timestamps.len());
+            let mut prev = f32::NEG_INFINITY;
+            let mut monotonic = true;
+            for &source in &first.timestamps {
+                let q = source as f32;
+                if !q.is_finite() || q <= prev {
+                    monotonic = false;
+                    break;
+                }
+                quantized_times.push(f64::from(q));
+                prev = q;
+            }
+            if monotonic {
+                tracks
+                    .iter()
+                    .map(|track| {
+                        let mut channel = track.channel.clone();
+                        if channel.interpolation == Interpolation::Bezier {
+                            channel.timestamps = quantized_times.clone();
+                            let mut cubic =
+                                baozi_core::lower_bezier_to_cubic_spline(&channel).ok()?;
+                            // Preserve original f64 timestamps so write_sampler still detects
+                            // quantization and reports gltf.animation_time_precision.
+                            cubic.timestamps = track.channel.timestamps.clone();
+                            Some(cubic)
+                        } else {
+                            Some(channel)
+                        }
+                    })
+                    .collect()
+            } else {
+                None
+            }
         } else {
             None
         };

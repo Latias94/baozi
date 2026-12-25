@@ -246,27 +246,78 @@ fn convert_meta(
     if let Some(reference) = raw.reference.filter(|s| !s.is_empty()) {
         meta.references.push(reference);
     }
-    meta.avatar_permission = raw.allowed_user_name.as_deref().map(|v| match v {
-        "OnlyAuthor" => "onlyAuthor".into(),
-        "ExplicitlyLicensedPerson" => "onlySeparatelyLicensedPerson".into(),
-        "Everyone" => "everyone".into(),
-        other => other.into(),
-    });
+    meta.avatar_permission = match raw.allowed_user_name.as_deref() {
+        None | Some("") => None,
+        Some("OnlyAuthor") => Some("onlyAuthor".into()),
+        Some("ExplicitlyLicensedPerson") => Some("onlySeparatelyLicensedPerson".into()),
+        Some("Everyone") => Some("everyone".into()),
+        Some(other) => {
+            report(
+                ctx,
+                format!("VRM 0.x meta.allowedUserName {other:?} is not a valid VRM 0.x enum value"),
+            )?;
+            meta.metadata.insert(
+                "allowedUserName".into(),
+                MetadataValue::String(other.to_owned()),
+            );
+            None
+        }
+    };
     let violent = raw.violent_ussage_name.or(raw.violent_usage_name);
-    meta.allow_excessively_violent_usage = parse_allow(violent.as_deref());
+    meta.allow_excessively_violent_usage = parse_allow_checked(
+        violent.as_deref(),
+        "violentUssageName",
+        &mut meta.metadata,
+        ctx,
+    )?;
     let sexual = raw.sexual_ussage_name.or(raw.sexual_usage_name);
-    meta.allow_excessively_sexual_usage = parse_allow(sexual.as_deref());
+    meta.allow_excessively_sexual_usage = parse_allow_checked(
+        sexual.as_deref(),
+        "sexualUssageName",
+        &mut meta.metadata,
+        ctx,
+    )?;
     let commercial = raw.commercial_ussage_name.or(raw.commercial_usage_name);
-    meta.commercial_usage = commercial.as_deref().map(|v| match v {
-        "Allow" => "corporation".into(),
-        "Disallow" => "personalNonProfit".into(),
-        other => other.into(),
-    });
+    meta.commercial_usage = match commercial.as_deref() {
+        None | Some("") => None,
+        Some("Allow") => Some("corporation".into()),
+        Some("Disallow") => Some("personalNonProfit".into()),
+        Some(other) => {
+            report(
+                ctx,
+                format!(
+                    "VRM 0.x meta.commercialUssageName {other:?} is not a valid VRM 0.x enum value"
+                ),
+            )?;
+            meta.metadata.insert(
+                "commercialUssageName".into(),
+                MetadataValue::String(other.to_owned()),
+            );
+            None
+        }
+    };
     if let Some(url) = raw.other_permission_url.filter(|s| !s.is_empty()) {
         meta.metadata
             .insert("otherPermissionUrl".into(), MetadataValue::String(url));
     }
     if let Some(license) = raw.license_name.filter(|s| !s.is_empty()) {
+        if !matches!(
+            license.as_str(),
+            "Redistribution_Prohibited"
+                | "CC0"
+                | "CC_BY"
+                | "CC_BY_NC"
+                | "CC_BY_SA"
+                | "CC_BY_NC_SA"
+                | "CC_BY_ND"
+                | "CC_BY_NC_ND"
+                | "Other"
+        ) {
+            report(
+                ctx,
+                format!("VRM 0.x meta.licenseName {license:?} is not a valid VRM 0.x enum value"),
+            )?;
+        }
         meta.metadata
             .insert("licenseName".into(), MetadataValue::String(license));
     }
@@ -321,11 +372,24 @@ fn resolve_texture_image(tex: &crate::materials::RawTexture) -> Option<usize> {
     None
 }
 
-fn parse_allow(value: Option<&str>) -> Option<bool> {
-    match value? {
-        "Allow" => Some(true),
-        "Disallow" => Some(false),
-        _ => None,
+fn parse_allow_checked(
+    value: Option<&str>,
+    field: &str,
+    metadata: &mut baozi_core::MetadataMap,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Option<bool>, ImportError> {
+    match value {
+        None | Some("") => Ok(None),
+        Some("Allow") => Ok(Some(true)),
+        Some("Disallow") => Ok(Some(false)),
+        Some(other) => {
+            report(
+                ctx,
+                format!("VRM 0.x meta.{field} {other:?} is not a valid VRM 0.x enum value"),
+            )?;
+            metadata.insert(field.into(), MetadataValue::String(other.to_owned()));
+            Ok(None)
+        }
     }
 }
 

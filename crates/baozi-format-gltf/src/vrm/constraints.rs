@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::{
     Reader, VrmAimAxis, VrmConstraintKind, VrmNodeConstraint, VrmNodeConstraintBinding,
     VrmRollAxis, check_spec_version,
-    value::{PayloadScratch, remove_keys, take_object},
+    value::{PayloadScratch, optional_unit_f32, remove_keys, take_object},
 };
 use crate::{integer, schema::id};
 
@@ -38,6 +38,7 @@ struct Choice {
 struct Roll {
     #[serde(deserialize_with = "integer::deserialize")]
     source: u32,
+    #[serde(default, deserialize_with = "optional_unit_f32")]
     weight: Option<f32>,
     roll_axis: RawRollAxis,
 }
@@ -47,6 +48,7 @@ struct Roll {
 struct Aim {
     #[serde(deserialize_with = "integer::deserialize")]
     source: u32,
+    #[serde(default, deserialize_with = "optional_unit_f32")]
     weight: Option<f32>,
     aim_axis: RawAimAxis,
 }
@@ -55,6 +57,7 @@ struct Aim {
 struct Link {
     #[serde(deserialize_with = "integer::deserialize")]
     source: u32,
+    #[serde(default, deserialize_with = "optional_unit_f32")]
     weight: Option<f32>,
 }
 

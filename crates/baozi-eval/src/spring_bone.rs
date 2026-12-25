@@ -278,6 +278,22 @@ impl VrmSpringBoneSolver {
                     }
                     self.live_worlds[node.index()] = world;
                 }
+                // Refresh any collider attached to `seg.head` (or one of its descendants) so
+                // subsequent segments in the chain observe the updated world collider transform.
+                for &collider_idx in &chain.colliders {
+                    let collider_node = self.colliders[collider_idx].node;
+                    if let Some(updated_world) = recompute_if_descendant(
+                        scene,
+                        locals,
+                        &self.live_worlds,
+                        collider_node,
+                        seg.head,
+                    )? {
+                        self.live_worlds[collider_node.index()] = updated_world;
+                        self.world_colliders[collider_idx] =
+                            eval_world_collider(&self.colliders[collider_idx], updated_world)?;
+                    }
+                }
             }
         }
 
@@ -410,6 +426,8 @@ impl JointSegment {
         let live_local_rot = rotation::local_rotation(head_local, basis)?;
         let rest_local =
             rotation::replace(head_local, live_local_rot, self.initial_local_rotation)?.to_matrix();
+        let rest_local_tail_vec = rest_local.transform_vector3(live_tail);
+        let local_len = rest_local_tail_vec.length();
         let rest_world_vec = (parent_world * rest_local).transform_vector3(self.rest_local_tail);
         let stiffness_dir = normalize_or(rest_world_vec, Vec3::ZERO, length_eps);
 
@@ -420,7 +438,15 @@ impl JointSegment {
         let external_vec = self.gravity_dir * (self.gravity_power * dt_seconds);
 
         let mut next_tail = curr_tail_world + inertia_world + stiffness_vec + external_vec;
-        next_tail = constrain_length(head_pos, next_tail, bone_len, live_dir, length_eps);
+        next_tail = constrain_bone_tail(
+            head_pos,
+            next_tail,
+            parent_world,
+            local_len,
+            bone_len,
+            live_dir,
+            length_eps,
+        );
 
         for _ in 0..3 {
             let mut collided = false;
@@ -429,14 +455,24 @@ impl JointSegment {
                 if let Some(pushed) = push_out_of_collider(
                     head_pos,
                     next_tail,
+                    parent_world,
+                    local_len,
                     bone_len,
                     self.hit_radius,
                     collider,
                     live_dir,
-                    basis.up,
+                    basis,
                     length_eps,
                 ) {
-                    next_tail = constrain_length(head_pos, pushed, bone_len, live_dir, length_eps);
+                    next_tail = constrain_bone_tail(
+                        head_pos,
+                        pushed,
+                        parent_world,
+                        local_len,
+                        bone_len,
+                        live_dir,
+                        length_eps,
+                    );
                     collided = true;
                 }
             }
@@ -445,26 +481,98 @@ impl JointSegment {
             }
         }
 
-        let next_tail_center = world_to_center.transform_point3(next_tail);
-        if !next_tail.is_finite() || !next_tail_center.is_finite() {
-            return Err(EvalError::NonFinite("VRM spring tail position"));
-        }
-        self.prev_tail = self.current_tail;
-        self.current_tail = next_tail_center;
-
-        let reference = normalize_or(
-            rest_local.transform_vector3(live_tail),
-            Vec3::ZERO,
-            length_eps,
-        );
+        let reference = normalize_or(rest_local_tail_vec, Vec3::ZERO, length_eps);
         let target_dir = normalize_or(next_tail - head_pos, live_dir, length_eps);
         let target = direction_in_parent(parent_world, target_dir).unwrap_or(reference);
         let delta = rotation::shortest_arc(reference, target, basis);
         let new_local_rot = (delta * self.initial_local_rotation)
             .normalize()
             .unwrap_or(self.initial_local_rotation);
-        rotation::replace(head_local, live_local_rot, new_local_rot)
+        let new_local = rotation::replace(head_local, live_local_rot, new_local_rot)?;
+
+        // Record solver history from the actual post-writeback tail position so inertia stays
+        // consistent with the realized pose (including under non-uniform parent scales).
+        let realized_tail = (parent_world * new_local.to_matrix()).transform_point3(live_tail);
+        let next_tail_center = world_to_center.transform_point3(realized_tail);
+        if !realized_tail.is_finite() || !next_tail_center.is_finite() {
+            return Err(EvalError::NonFinite("VRM spring tail position"));
+        }
+        self.prev_tail = self.current_tail;
+        self.current_tail = next_tail_center;
+        Ok(new_local)
     }
+}
+
+fn recompute_if_descendant(
+    scene: &Scene,
+    locals: &[AuthoredTransform],
+    live_worlds: &[Mat4],
+    node: NodeId,
+    ancestor: NodeId,
+) -> Result<Option<Mat4>, EvalError> {
+    if node == ancestor {
+        return Ok(Some(live_worlds[ancestor.index()]));
+    }
+    let mut path = Vec::new();
+    let mut cur = node;
+    while let Some(parent) = scene[cur].parent {
+        path.push(cur);
+        if parent == ancestor {
+            let mut world = live_worlds[ancestor.index()];
+            for step in path.into_iter().rev() {
+                world = world * locals[step.index()].to_matrix();
+                if !world.is_finite() {
+                    return Err(EvalError::NonFinite("VRM collider world transform"));
+                }
+            }
+            return Ok(Some(world));
+        }
+        cur = parent;
+    }
+    Ok(None)
+}
+
+fn constrain_bone_tail(
+    head_pos: Vec3,
+    tail: Vec3,
+    parent_world: Mat4,
+    local_len: f32,
+    bone_len: f32,
+    live_dir: Vec3,
+    length_eps: f32,
+) -> Vec3 {
+    if local_len.is_finite() && local_len > length_eps {
+        let c0 = Vec3::new(
+            parent_world.columns[0][0],
+            parent_world.columns[0][1],
+            parent_world.columns[0][2],
+        );
+        let c1 = Vec3::new(
+            parent_world.columns[1][0],
+            parent_world.columns[1][1],
+            parent_world.columns[1][2],
+        );
+        let c2 = Vec3::new(
+            parent_world.columns[2][0],
+            parent_world.columns[2][1],
+            parent_world.columns[2][2],
+        );
+        let max_c = c0.length().max(c1.length()).max(c2.length());
+        let min_c = c0.length().min(c1.length()).min(c2.length());
+        let non_uniform = max_c > 0.0 && (max_c - min_c) > max_c * 1e-4;
+        if non_uniform && let Some(inv) = parent_world.inverse() {
+            let local_vec = inv.transform_vector3(tail - head_pos);
+            let len = local_vec.length();
+            if len.is_finite() && len > length_eps {
+                let constrained_local = local_vec * (local_len / len);
+                let world_pos = head_pos + parent_world.transform_vector3(constrained_local);
+                if world_pos.is_finite() {
+                    return world_pos;
+                }
+            }
+        }
+    }
+    constrain_length(head_pos, tail, bone_len, live_dir, length_eps)
 }
 
 fn tail_in_head_space(

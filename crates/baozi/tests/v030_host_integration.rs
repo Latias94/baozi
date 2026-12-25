@@ -97,7 +97,7 @@ fn vrm_extended_collider_roundtrip_fallback_extras_required_and_space() {
                     },
                     {
                         "node": 0,
-                        "shape": {},
+                        "shape": { "sphere": { "offset": [0.0, -10000.0, 0.0], "radius": 0.0 } },
                         "extensions": {
                             "VRMC_springBone_extended_collider": {
                                 "specVersion": "1.0",
@@ -256,7 +256,7 @@ fn vrm_extended_collider_roundtrip_fallback_extras_required_and_space() {
                 "specVersion": "1.0",
                 "colliders": [{
                     "node": 0,
-                    "shape": {},
+                    "shape": { "sphere": { "offset": [0.0, -10000.0, 0.0], "radius": 0.0 } },
                     "extensions": {
                         "VRMC_springBone_extended_collider": {
                             "specVersion": "1.0",

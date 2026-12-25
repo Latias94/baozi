@@ -8,6 +8,7 @@ use crate::EvalError;
 pub(crate) struct SceneBasis {
     pub(crate) right: Vec3,
     pub(crate) up: Vec3,
+    pub(crate) front: Vec3,
     pub(crate) front_lane: usize,
 }
 
@@ -36,6 +37,7 @@ impl SceneBasis {
         Self {
             right,
             up,
+            front,
             front_lane,
         }
     }
