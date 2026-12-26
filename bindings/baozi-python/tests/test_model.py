@@ -11,6 +11,7 @@ import tracemalloc
 import unittest
 from collections import UserDict
 from dataclasses import FrozenInstanceError
+from itertools import repeat
 from pathlib import Path
 from types import MappingProxyType
 
@@ -54,6 +55,45 @@ class ModelTests(unittest.TestCase):
                 built.scene.validate()
                 self.assertGreater(built.stats["triangles"], 0)
                 self.assertEqual(built.recipe_digest, solid.digest())
+
+    def test_bounded_geometry_iterables(self):
+        outer = model.Profile2D.rect(2, 2).outer
+        hole = [(-.25, -.25), (-.25, .25), (.25, .25), (.25, -.25)]
+        profile = model.Profile2D.from_loops(iter(outer), (iter(row) for row in [hole]))
+        self.assertEqual(profile, model.Profile2D.from_loops(outer, [hole]))
+        line = [(0, 0, 0), (0, 1, 0)]
+        self.assertEqual(model.Path3D.polyline(iter(line)), model.Path3D.polyline(line))
+        self.assertEqual(model.Path3D.catmull_rom(iter(line), False, 2).points[-1], line[-1])
+        for operation in (
+            lambda: model.Profile2D.from_loops(repeat((0, 0))),
+            lambda: model.Profile2D.from_loops(outer, repeat([])),
+            lambda: model.Profile2D.from_loops(outer, [repeat((0, 0))]),
+            lambda: model.Profile2D.from_loops(outer, [repeat((0, 0), 4096) for _ in range(2)]),
+            lambda: _baozi3d._validate_polyline(repeat(line[0]), False),
+            lambda: model.Path3D.polyline(repeat(line[0])),
+            lambda: model.Path3D.catmull_rom(repeat(line[0]), False, 1),
+            lambda: model.PathSpec.catmull_rom(repeat(line[0]), False, 1),
+        ):
+            with self.subTest(operation=operation), self.assertRaises(BaoziLimitExceededError) as limit:
+                operation()
+            self.assertEqual(limit.exception.code, "model.budget_exceeded")
+        with self.assertRaises(ValueError):
+            model.Path3D.polyline([repeat(0)])
+
+    def test_asset_count_and_utf8_name_budgets_precede_compilation(self):
+        scene = model.Solid.box((1, 1, 1)).compile().scene
+
+        class Endless(dict):
+            def items(self):
+                return repeat(("part", scene))
+
+        with self.assertRaises(BaoziLimitExceededError):
+            model.check_recipe_bzi(BZI_TEMPLATE, cli_params=repeat(("width", "1m")), template_budget={"max_params": 2})
+        for assets, budget in [(Endless(), {"max_nodes": 2}),
+                               ({"雪" * 12: scene}, {"max_recipe_bytes": 32}),
+                               ({"x" * 20: scene, "y" * 20: scene}, {"max_memory_bytes": 32})]:
+            with self.subTest(budget=budget), self.assertRaisesRegex(BaoziLimitExceededError, "asset names"):
+                compile_recipe_json("{}", assets=assets, budget=budget)
 
     def test_curve_samples_keep_native_f64_bits(self):
         controls = [(0.0, 0.0, 0.0), (1.0, 0.2, -0.1), (2.0, 0.7, 0.1), (3.0, 0.0, -0.0)]
@@ -1080,6 +1120,11 @@ root {source: proxy}
             )}
             return ContactMatingExemption(**{**fields, **changes})
 
+        for field in ["target_leaf_nodes", "child_leaf_nodes"]:
+            with self.assertRaises(BaoziLimitExceededError):
+                explicit(**{field: repeat(1)})
+            self.assertEqual(getattr(explicit(**{field: iter([1, 2])}), field), (1, 2))
+        self.assertEqual(explicit(label="雪").label, "雪")
         rest = built.audit(check_contacts=True, warn_on_near_gap=True)
         self.assertIsInstance(rest, AuditReport)
         self.assertFalse(rest.has_errors)

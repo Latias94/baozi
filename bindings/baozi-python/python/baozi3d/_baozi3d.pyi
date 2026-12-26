@@ -1,6 +1,6 @@
 import builtins
 from os import PathLike
-from typing import Any, Literal, Mapping, NoReturn, Sequence, TypedDict, final, overload
+from typing import Any, Iterable, Literal, Mapping, NoReturn, Sequence, TypedDict, final, overload
 
 import numpy as np
 from numpy.typing import NDArray
@@ -80,6 +80,7 @@ __all__ = [
     "format_source_bzi",
     "parse_bzi_to_recipe_json",
     "_check_model_encoding",
+    "_MAX_PATH_SEGMENTS",
     "_validate_polyline",
     "_path_arc",
     "_path_cubic_bezier",
@@ -230,7 +231,7 @@ class Scene:
         contact_tolerance: float | None = None,
         near_gap: float | None = None,
         warn_on_near_gap: bool = False,
-        mating_exemptions: Sequence[ContactMatingExemption] | None = None,
+        mating_exemptions: Iterable[ContactMatingExemption] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> AuditReport: ...
     def analyze_kinematic_sweep(
@@ -239,12 +240,12 @@ class Scene:
         samples_per_joint: int = 9,
         check_pairs: bool = True,
         exempt_direct_joint_neighbors: bool = False,
-        mating_exemptions: Sequence[ContactMatingExemption] | None = None,
+        mating_exemptions: Iterable[ContactMatingExemption] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> KinematicSweepReport: ...
     def evaluate_joint_pose(
         self,
-        joint_values: dict[str, float],
+        joint_values: Mapping[str, float],
         *,
         cancellation: CancellationToken | None = None,
     ) -> list[list[list[float]]]:
@@ -372,6 +373,7 @@ class Primitive:
     def texcoord_sets(self) -> list[TexcoordInfo]: ...
     def positions(self) -> _Float32Array | _Float64Array: ...
     def normals(self) -> _Float32Array | None: ...
+    def tangents(self) -> _Float32Array | None: ...
     def texcoords(self, set: int = 0) -> _Float32Array | None: ...
     def indices(self) -> _Uint32Array | None: ...
 
@@ -779,8 +781,8 @@ class ContactMatingExemption:
     def __new__(
         cls,
         *,
-        target_leaf_nodes: Sequence[int],
-        child_leaf_nodes: Sequence[int],
+        target_leaf_nodes: Iterable[int],
+        child_leaf_nodes: Iterable[int],
         reference_node: int,
         plane_point_local: Sequence[float],
         plane_normal_local: Sequence[float],
@@ -925,7 +927,7 @@ class Profile2D:
     @staticmethod
     def circle(radius: float, segments: int = 32) -> Profile2D: ...
     @staticmethod
-    def from_loops(outer: Sequence[Sequence[float]], holes: Sequence[Sequence[Sequence[float]]] = ...) -> Profile2D: ...
+    def from_loops(outer: Iterable[Sequence[float]], holes: Iterable[Iterable[Sequence[float]]] | None = None) -> Profile2D: ...
     @property
     def outer(self) -> list[list[float]]: ...
     @property
@@ -934,12 +936,14 @@ class Profile2D:
     def fillet_corner(self, index: int, radius: float, segments: int = 6) -> Profile2D: ...
 
 
-def _validate_polyline(points: Sequence[Sequence[float]], closed: bool) -> None: ...
+_MAX_PATH_SEGMENTS: int
+
+def _validate_polyline(points: Iterable[Sequence[float]], closed: bool) -> None: ...
 def _path_arc(center: Sequence[float], radius: float, normal: Sequence[float], start_dir: Sequence[float],
               angle_deg: float, segments: int) -> tuple[list[list[float]], bool]: ...
 def _path_cubic_bezier(p0: Sequence[float], p1: Sequence[float], p2: Sequence[float], p3: Sequence[float],
                        segments: int) -> tuple[list[list[float]], bool]: ...
-def _path_catmull_rom(control_points: Sequence[Sequence[float]], closed: bool,
+def _path_catmull_rom(control_points: Iterable[Sequence[float]], closed: bool,
                       segments_per_span: int) -> tuple[list[list[float]], bool]: ...
 
 def canonicalize_recipe_json(recipe_json: str, *, params: Mapping[str, ParamValue] | None = None, budget: ModelBudget | None = None) -> tuple[str, str]: ...
@@ -954,7 +958,7 @@ def compile_recipe_json(
     normal_weighting: NormalWeighting = "triangle_area",
     check_coarse_overlap: bool = False,
     embed_mating_metadata: bool = False,
-    assets: dict[str, Scene] | None = None,
+    assets: Mapping[str, Scene] | None = None,
     cancellation: CancellationToken | None = None,
 ) -> CompiledModel: ...
 def parse_bzi_to_recipe_json(
@@ -985,7 +989,7 @@ def check_recipe_bzi(
     source: str,
     *,
     params: None = None,
-    cli_params: Sequence[tuple[str, str]],
+    cli_params: Iterable[tuple[str, str]],
     budget: ModelBudget | None = None,
     text_budget: TextParseBudget | None = None,
     template_budget: TemplateBudget | None = None,
@@ -1007,7 +1011,7 @@ def compile_recipe_text(
     normal_weighting: NormalWeighting = "triangle_area",
     check_coarse_overlap: bool = False,
     embed_mating_metadata: bool = False,
-    assets: dict[str, Scene] | None = None,
+    assets: Mapping[str, Scene] | None = None,
     cancellation: CancellationToken | None = None,
 ) -> CompiledModel: ...
 def _check_model_encoding(

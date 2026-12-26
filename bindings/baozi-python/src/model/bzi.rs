@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -11,13 +10,13 @@ use baozi::model::recipe::text::{
 use baozi::model::{ModelBudget, ModelError, ModelErrorKind, Recipe};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyMapping, PySequence, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyMapping, PyString, PyTuple};
 
 use super::{
     bounded_recipe_bytes, bounded_utf8_bytes, model_budget, override_budget_error, override_text,
     param_values,
 };
-use crate::{error, options::limit_value};
+use crate::{error, extract, options::limit_value};
 
 /// Parses `bzi 1` text and returns the canonical resolved v1 recipe JSON.
 #[pyfunction]
@@ -170,7 +169,7 @@ fn check_recipe_bzi<'py>(
     py: Python<'py>,
     source: &Bound<'_, PyString>,
     params: Option<&Bound<'_, PyMapping>>,
-    cli_params: Option<&Bound<'_, PySequence>>,
+    cli_params: Option<&Bound<'_, PyAny>>,
     budget: Option<&Bound<'_, PyDict>>,
     text_budget: Option<&Bound<'_, PyDict>>,
     template_budget: Option<&Bound<'_, PyDict>>,
@@ -244,9 +243,9 @@ fn text_limits(
 ) -> PyResult<TextParseBudget> {
     let mut limits = TextParseBudget::for_model(budget);
     if let Some(config) = config {
-        for (key, value) in config.copy()?.iter() {
-            let key = key.extract::<Cow<'_, str>>()?;
-            let field = match key.as_ref() {
+        for pair in extract::options(config)? {
+            let (key, value) = pair?;
+            let field = match key.as_str() {
                 "max_source_bytes" => &mut limits.max_source_bytes,
                 "max_tokens" => &mut limits.max_tokens,
                 "max_nesting_depth" => &mut limits.max_nesting_depth,
@@ -277,9 +276,9 @@ fn text_limits(
 fn template_limits(config: Option<&Bound<'_, PyDict>>) -> PyResult<TemplateBudget> {
     let mut limits = TemplateBudget::default();
     if let Some(config) = config {
-        for (key, value) in config.copy()?.iter() {
-            let key = key.extract::<Cow<'_, str>>()?;
-            let field = match key.as_ref() {
+        for pair in extract::options(config)? {
+            let (key, value) = pair?;
+            let field = match key.as_str() {
                 "max_params" => &mut limits.max_params,
                 "max_substitutions" => &mut limits.max_substitutions,
                 "max_expr_bytes" => &mut limits.max_expr_bytes,
@@ -301,17 +300,20 @@ fn template_limits(config: Option<&Bound<'_, PyDict>>) -> PyResult<TemplateBudge
 }
 
 fn cli_overrides(
-    pairs: &Bound<'_, PySequence>,
+    pairs: &Bound<'_, PyAny>,
     limits: &TemplateBudget,
 ) -> PyResult<Vec<(String, String)>> {
-    let count = pairs.len()?;
-    if count > limits.max_params {
-        return Err(override_budget_error(pairs.py()));
-    }
     let mut remaining = limits.max_override_bytes;
-    (0..count)
-        .map(|index| {
-            let pair = pairs.get_item(index)?.cast_into::<PyTuple>()?;
+    let mut storage = limits
+        .max_params
+        .saturating_mul(size_of::<(String, String)>());
+    extract::sequence(
+        pairs,
+        limits.max_params,
+        &mut storage,
+        || override_budget_error(pairs.py()),
+        |item, _| {
+            let pair = item.cast::<PyTuple>()?;
             if pair.len() != 2 {
                 return Err(PyTypeError::new_err(
                     "cli_params entries must be (name, value) pairs",
@@ -320,8 +322,8 @@ fn cli_overrides(
             let key = override_text(pair.get_item(0)?.cast::<PyString>()?, &mut remaining)?;
             let value = override_text(pair.get_item(1)?.cast::<PyString>()?, &mut remaining)?;
             Ok((key, value))
-        })
-        .collect()
+        },
+    )
 }
 
 fn severity(level: TextDiagnosticSeverity) -> &'static str {
@@ -334,7 +336,8 @@ fn severity(level: TextDiagnosticSeverity) -> &'static str {
 
 fn check_report(py: Python<'_>, report: TextCheckReport) -> PyResult<Bound<'_, PyDict>> {
     let diagnostics = PyList::empty(py);
-    for row in report.diagnostics {
+    for (index, row) in report.diagnostics.into_iter().enumerate() {
+        extract::checkpoint(py, index)?;
         let diagnostic = PyDict::new(py);
         diagnostic.set_item("code", row.code)?;
         diagnostic.set_item("severity", severity(row.severity))?;
@@ -352,7 +355,8 @@ fn check_report(py: Python<'_>, report: TextCheckReport) -> PyResult<Bound<'_, P
         diagnostic.set_item("line", row.location.map(|position| position.line))?;
         diagnostic.set_item("column", row.location.map(|position| position.column))?;
         let iterations = PyList::empty(py);
-        for (name, index) in row.loop_iterations {
+        for (step, (name, index)) in row.loop_iterations.into_iter().enumerate() {
+            extract::checkpoint(py, step)?;
             iterations.append((name, iteration_index(index)?))?;
         }
         diagnostic.set_item("loop_iterations", iterations)?;

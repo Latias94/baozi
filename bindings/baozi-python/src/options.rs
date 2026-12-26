@@ -9,12 +9,13 @@ use baozi::postprocess::{
 };
 use baozi::{
     ExportMode, ImportLimits, ImportMode, Importer, Pipeline, PostProcessError, PostProcessFlags,
+    SceneSpace,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyMapping};
 
-use crate::error;
+use crate::{error, extract};
 
 #[derive(Clone, Copy)]
 pub(crate) struct LoadOptions {
@@ -103,9 +104,9 @@ pub(crate) fn export_mode(mode: &str) -> PyResult<ExportMode> {
 fn import_limits(config: Option<&Bound<'_, PyDict>>) -> PyResult<ImportLimits> {
     let mut limits = ImportLimits::default();
     if let Some(config) = config {
-        for (key, value) in config.copy()?.iter() {
-            let key = key.extract::<Cow<'_, str>>()?;
-            match key.as_ref() {
+        for pair in extract::options(config)? {
+            let (key, value) = pair?;
+            match key.as_str() {
                 "max_file_bytes" => limits.max_file_bytes = limit_value(&key, &value)?,
                 "max_total_bytes" => limits.max_total_bytes = limit_value(&key, &value)?,
                 "max_files" => limits.max_files = limit_value(&key, &value)?,
@@ -152,6 +153,7 @@ pub(crate) fn limit_value<'py, T: for<'a> FromPyObject<'a, 'py>>(
 pub(crate) struct PipelineOptions {
     flags: PostProcessFlags,
     pack: Option<PackUvs>,
+    target_space: Option<SceneSpace>,
 }
 
 impl PipelineOptions {
@@ -161,10 +163,12 @@ impl PipelineOptions {
     ) -> PyResult<Self> {
         use PostProcessFlags as Flags;
         let mut flags = Flags::empty();
+        let mut target_space = None;
         let mut pack = pack_uvs.map(parse_pack).transpose()?.flatten();
         if let Some(config) = config {
-            for (key, value) in config.copy()?.iter() {
-                let flag = match key.extract::<Cow<'_, str>>()?.as_ref() {
+            for pair in extract::options(config)? {
+                let (key, value) = pair?;
+                let flag = match key.as_str() {
                     "triangulate" => Flags::TRIANGULATE,
                     "remove_degenerates" => Flags::REMOVE_DEGENERATES,
                     "generate_normals" => Flags::GENERATE_NORMALS,
@@ -172,6 +176,10 @@ impl PipelineOptions {
                     "unify_vertices" => Flags::UNIFY_AND_JOIN_VERTICES,
                     "generate_bounds" => Flags::GENERATE_BOUNDS,
                     "optimize_vertex_cache" => Flags::OPTIMIZE_VERTEX_CACHE,
+                    "target_space" => {
+                        target_space = Some(parse_target_space(&value.extract::<Cow<'_, str>>()?)?);
+                        continue;
+                    }
                     "pack_uvs" => {
                         if pack_uvs.is_some() {
                             return Err(PyValueError::new_err("pack_uvs specified twice"));
@@ -188,17 +196,57 @@ impl PipelineOptions {
                 flags.set(flag, value.extract()?);
             }
         }
-        Ok(Self { flags, pack })
+        Ok(Self {
+            flags,
+            pack,
+            target_space,
+        })
     }
 
     pub fn pipeline(self) -> Option<Pipeline> {
-        let pipeline = Pipeline::from_flags(self.flags);
-        match self.pack {
-            Some(pack) => Some(pipeline.insert_before(PostProcessFlags::GENERATE_TANGENTS, pack)),
-            None if self.flags.is_empty() => None,
-            None => Some(pipeline),
+        if self.flags.is_empty() && self.pack.is_none() && self.target_space.is_none() {
+            return None;
         }
+        let mut pipeline = Pipeline::from_flags(self.flags);
+        if let Some(space) = self.target_space {
+            pipeline = pipeline.with_target_space(space);
+        }
+        if let Some(pack) = self.pack {
+            pipeline = pipeline.insert_before(PostProcessFlags::GENERATE_TANGENTS, pack);
+        }
+        Some(pipeline)
     }
+}
+
+fn parse_target_space(value: &str) -> PyResult<SceneSpace> {
+    use baozi::scene::FrontFaceWinding;
+    Ok(match value {
+        "gltf" => SceneSpace::GLTF,
+        "wgpu" => SceneSpace::WGPU,
+        "unity" => SceneSpace::UNITY,
+        "unreal" => SceneSpace::UNREAL,
+        "blender" | "z_up" => SceneSpace::BLENDER,
+        "vulkan" => SceneSpace::VULKAN,
+        "directx" => SceneSpace::DIRECTX,
+        "opengl" => SceneSpace::OPENGL,
+        "maya" => SceneSpace {
+            unit_scale_to_meters: Some(0.01),
+            ..SceneSpace::OPENGL
+        },
+        "godot" => SceneSpace {
+            front_face_winding: Some(FrontFaceWinding::Clockwise),
+            ..SceneSpace::WGPU
+        },
+        "cad" => SceneSpace {
+            unit_scale_to_meters: Some(0.001),
+            ..SceneSpace::BLENDER
+        },
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "unknown target_space {value:?}"
+            )));
+        }
+    })
 }
 
 fn parse_pack(value: &Bound<'_, PyAny>) -> PyResult<Option<PackUvs>> {
@@ -209,8 +257,8 @@ fn parse_pack(value: &Bound<'_, PyAny>) -> PyResult<Option<PackUvs>> {
     if value.is_instance_of::<PyBool>() {
         return Ok(value.extract::<bool>()?.then_some(pack));
     }
-    for pair in value.cast::<PyMapping>()?.items()?.iter() {
-        let (key, value): (String, Bound<'_, PyAny>) = pair.extract()?;
+    for pair in extract::options(value.cast::<PyMapping>()?)? {
+        let (key, value) = pair?;
         match key.as_str() {
             "source_set" => pack.source_set = limit_value(&key, &value)?,
             "padding_px" => pack.padding_px = limit_value(&key, &value)?,

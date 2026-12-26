@@ -58,6 +58,7 @@ impl Mesh {
         let primitives = self.primitives.get_or_try_init(py, || {
             (0..self.mesh().primitives.len())
                 .map(|index| {
+                    crate::extract::checkpoint(py, index)?;
                     Py::new(
                         py,
                         Primitive::new(Arc::clone(&self.scene), self.index, index),
@@ -79,6 +80,7 @@ pub(crate) struct Primitive {
     index: usize,
     positions: StreamCache,
     normals: StreamCache,
+    tangents: StreamCache,
     texcoords: Vec<StreamCache>,
     indices: StreamCache,
 }
@@ -92,6 +94,7 @@ impl Primitive {
             index,
             positions: PyOnceLock::new(),
             normals: PyOnceLock::new(),
+            tangents: PyOnceLock::new(),
             texcoords: (0..uv_count).map(|_| PyOnceLock::new()).collect(),
             indices: PyOnceLock::new(),
         }
@@ -193,6 +196,19 @@ impl Primitive {
             .as_ref()
             .map(|channel| {
                 array_view(py, &self.normals, || {
+                    ReadOnlyBuffer::f32_rows(py, &channel.values)
+                })
+            })
+            .transpose()
+    }
+
+    /// Returns read-only (x, y, z, w) rows in tangent-domain order, if present.
+    fn tangents<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.primitive()
+            .tangents
+            .as_ref()
+            .map(|channel| {
+                array_view(py, &self.tangents, || {
                     ReadOnlyBuffer::f32_rows(py, &channel.values)
                 })
             })

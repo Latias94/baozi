@@ -1092,3 +1092,37 @@ test("releases a scene through Symbol.dispose", { skip: typeof Symbol.dispose !=
   assert.throws(() => scene.validate(), hasError("internal", "scene.disposed"));
   assert.doesNotThrow(() => scene[Symbol.dispose]());
 });
+
+test("checks cumulative UTF-8 path bytes before reading a bundle payload", async () => {
+  const limited = hasError("limitExceeded", "import.limit_exceeded");
+  const first = "a.obj";
+  const second = "雪😀";
+  const bytes = new Uint8Array();
+  let reads = 0;
+  const last = Object.defineProperty([second, bytes], 1, { get() { reads++; return bytes; } });
+  const record = { [first]: bytes, get [second]() { reads++; return bytes; } };
+  for (const limits of [{ maxAssetObservationBytes: 11 }, { maxTotalBytes: 11 }]) {
+    for (const files of [record, [[first, bytes], last]]) {
+      assert.throws(() => loadBundle(first, files, { limits }), limited);
+    }
+    await assert.rejects(loadFileList([first, second].map(name => ({
+      name, async arrayBuffer() { reads++; return new ArrayBuffer(0); },
+    })), { limits }), limited);
+  }
+  assert.equal(reads, 0);
+});
+
+test("raw WASM checks bundle path count and UTF-8 bytes before accessing payloads", async () => {
+  const { WasmScene } = (await import("../dist/wasm/nodejs/baozi_wasm.js")).default;
+  const primary = "a.obj";
+  const unread = Object.defineProperty(new Array(2), 0, { get() { assert.fail("read rejected input"); } });
+  const limited = { code: "import.limit_exceeded" };
+  assert.throws(() => WasmScene.loadBundle(primary, unread, unread, { limits: { maxFiles: 1 } }), limited);
+  const paths = [primary, "雪😀"];
+  assert.throws(() => WasmScene.loadBundle(primary, paths, unread, { limits: { maxAssetObservationBytes: 11 } }), limited);
+  let reads = 0;
+  const once = Object.defineProperty([primary], 0, { get() { reads++; return primary; } });
+  const scene = WasmScene.loadBundle(primary, once, [await readSeed("obj_import/triangle.obj")], {});
+  scene.free();
+  assert.equal(reads, 1);
+});

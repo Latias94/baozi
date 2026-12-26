@@ -25,7 +25,7 @@ use crate::preview::{self, PreviewOptions};
 use crate::report::{
     Diagnostic, ExportBytesResult, ExportReport, MeshQualityReport, diagnostic_list, diagnostics,
 };
-use crate::{error, options, repr_option};
+use crate::{error, extract, options, repr_option};
 
 /// An owned snapshot of a validated scene. Scene edits return a new snapshot.
 #[pyclass(frozen, module = "baozi3d._baozi3d")]
@@ -187,14 +187,37 @@ impl Scene {
     fn evaluate_joint_pose(
         &self,
         py: Python<'_>,
-        joint_values: BTreeMap<String, f64>,
+        joint_values: &Bound<'_, PyAny>,
         cancellation: Option<&Bound<'_, CancellationToken>>,
     ) -> PyResult<Vec<[[f32; 4]; 4]>> {
         let cancellation = cancellation.map(|token| &token.get().0);
+        if cancellation.is_some_and(CoreToken::is_cancelled) {
+            return Err(error::eval(py, EvalError::Cancelled));
+        }
+        let mut values = Vec::new();
+        let bytes = self
+            .limits
+            .max_custom_property_bytes
+            .min(self.limits.max_total_bytes);
+        for pair in extract::mapping(
+            joint_values,
+            self.limits.max_nodes,
+            usize::try_from(bytes).unwrap_or(usize::MAX),
+            || error::eval(py, EvalError::LimitExceeded("joint values")),
+        )? {
+            if cancellation.is_some_and(CoreToken::is_cancelled) {
+                return Err(error::eval(py, EvalError::Cancelled));
+            }
+            let (name, value) = pair?;
+            values
+                .try_reserve(1)
+                .map_err(|err| error::eval(py, err.into()))?;
+            values.push((name, value.extract::<f64>()?));
+        }
         py.detach(|| {
-            let borrowed = joint_values
+            let borrowed = values
                 .iter()
-                .map(|(name, &value)| (name.as_str(), value))
+                .map(|(name, value)| (name.as_str(), *value))
                 .collect();
             let worlds = evaluate_joint_pose(&self.inner, &borrowed, cancellation)?.into_worlds();
             Ok(worlds.into_iter().map(|world| world.columns).collect())
@@ -212,30 +235,43 @@ impl Scene {
     fn meshes(&self, py: Python<'_>) -> PyResult<Vec<Py<Mesh>>> {
         let meshes = self.meshes.get_or_try_init(py, || -> PyResult<_> {
             (0..self.inner.meshes.len())
-                .map(|index| Py::new(py, Mesh::new(Arc::clone(&self.inner), index)))
+                .map(|index| {
+                    extract::checkpoint(py, index)?;
+                    Py::new(py, Mesh::new(Arc::clone(&self.inner), index))
+                })
                 .collect()
         })?;
-        Ok(meshes.iter().map(|mesh| mesh.clone_ref(py)).collect())
+        meshes
+            .iter()
+            .enumerate()
+            .map(|(index, mesh)| {
+                extract::checkpoint(py, index)?;
+                Ok(mesh.clone_ref(py))
+            })
+            .collect()
     }
 
     #[getter]
-    fn nodes(&self) -> Vec<Node> {
-        let effective_visibility = self.inner.compute_effective_visibility();
+    fn nodes(&self, py: Python<'_>) -> PyResult<Vec<Node>> {
+        let effective_visibility = py.detach(|| self.inner.compute_effective_visibility());
         self.inner
             .nodes_iter()
-            .map(|(id, node)| Node {
-                id: id.0,
-                name: node.name.clone(),
-                visible: node.visible,
-                effective_visible: effective_visibility[id.index()],
-                parent: node.parent.map(|id| id.0),
-                children: node.children.iter().map(|id| id.0).collect(),
-                meshes: node
-                    .mesh_instances
-                    .iter()
-                    .map(|&id| self.inner[id].mesh.0)
-                    .collect(),
-                local_transform: node.transform.to_matrix().columns,
+            .map(|(id, node)| {
+                extract::checkpoint(py, id.index())?;
+                Ok(Node {
+                    id: id.0,
+                    name: node.name.clone(),
+                    visible: node.visible,
+                    effective_visible: effective_visibility[id.index()],
+                    parent: node.parent.map(|id| id.0),
+                    children: node.children.iter().map(|id| id.0).collect(),
+                    meshes: node
+                        .mesh_instances
+                        .iter()
+                        .map(|&id| self.inner[id].mesh.0)
+                        .collect(),
+                    local_transform: node.transform.to_matrix().columns,
+                })
             })
             .collect()
     }
@@ -246,39 +282,45 @@ impl Scene {
     }
 
     #[getter]
-    fn materials(&self) -> Vec<Material> {
+    fn materials(&self, py: Python<'_>) -> PyResult<Vec<Material>> {
         self.inner
             .materials_iter()
-            .map(|(id, material)| Material {
-                id: id.0,
-                name: material.name.clone(),
-                shading_model: format!("{:?}", material.shading_model),
-                double_sided: material.double_sided,
-                base_color: material.pbr_metallic_roughness.as_ref().map(|factors| {
-                    let [r, g, b, a] = factors.base_color;
-                    (r, g, b, a)
-                }),
-                metallic: material
-                    .pbr_metallic_roughness
-                    .as_ref()
-                    .map(|factors| factors.metallic),
-                roughness: material
-                    .pbr_metallic_roughness
-                    .as_ref()
-                    .map(|factors| factors.roughness),
+            .map(|(id, material)| {
+                extract::checkpoint(py, id.index())?;
+                Ok(Material {
+                    id: id.0,
+                    name: material.name.clone(),
+                    shading_model: format!("{:?}", material.shading_model),
+                    double_sided: material.double_sided,
+                    base_color: material.pbr_metallic_roughness.as_ref().map(|factors| {
+                        let [r, g, b, a] = factors.base_color;
+                        (r, g, b, a)
+                    }),
+                    metallic: material
+                        .pbr_metallic_roughness
+                        .as_ref()
+                        .map(|factors| factors.metallic),
+                    roughness: material
+                        .pbr_metallic_roughness
+                        .as_ref()
+                        .map(|factors| factors.roughness),
+                })
             })
             .collect()
     }
 
     #[getter]
-    fn animations(&self) -> Vec<Animation> {
+    fn animations(&self, py: Python<'_>) -> PyResult<Vec<Animation>> {
         self.inner
             .animations_iter()
-            .map(|(id, clip)| Animation {
-                id: id.0,
-                name: clip.name.clone(),
-                duration_seconds: clip.duration,
-                channel_count: clip.channels.len(),
+            .map(|(id, clip)| {
+                extract::checkpoint(py, id.index())?;
+                Ok(Animation {
+                    id: id.0,
+                    name: clip.name.clone(),
+                    duration_seconds: clip.duration,
+                    channel_count: clip.channels.len(),
+                })
             })
             .collect()
     }

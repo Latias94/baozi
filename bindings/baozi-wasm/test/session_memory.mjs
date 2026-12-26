@@ -490,6 +490,19 @@ root {source: wall, name: "wall"}
     assert.equal(JSON.parse(session.history('{"action":"status"}')).head.commit_seq, 0);
   });
 
+  test(`${flavor}: raw WASM preflights path arrays before copying asset bytes`, async (t) => {
+    const { WasmSession } = (await import(new URL("wasm/nodejs/baozi_wasm.js", root))).default;
+    const request = JSON.stringify(editArgs("quota", [replace(bzi)]));
+    const limit = 1024;
+    const session = new WasmSession("a".repeat(64), { maxRequestBytes: limit, maxAssetFiles: 2 });
+    t.after(() => session.free());
+    const unread = Object.defineProperty(new Array(3), 0, { get() { assert.fail("read rejected input"); } });
+    assert.throws(() => session.editWithAssets(request, unread, unread), { code: "budget_exceeded", message: /count/ });
+    unread.length = 2;
+    const paths = ["a", "😀".repeat(limit / 4)];
+    assert.throws(() => session.editWithAssets(request, paths, unread), { code: "budget_exceeded", message: /UTF-8/ });
+  });
+
   test(`${flavor}: binary ingest validates asset and serialized intent budgets`, (t) => {
     const path = "triangle.glb";
     const request = JSON.stringify(editArgs("quota", [replace('bzi 1\npart_mesh = external_part("triangle.glb")\nroot {source: part_mesh}\n')]));

@@ -97,7 +97,7 @@ impl WasmSession {
     pub fn edit_with_assets(
         &mut self,
         request_json: &str,
-        paths: Vec<String>,
+        paths: Array,
         payloads: Array,
     ) -> Result<String, JsValue> {
         let SessionRequest::Edit(mut request) = self.parse("edit", request_json)? else {
@@ -177,21 +177,25 @@ impl WasmSession {
 
     fn copy_assets(
         &self,
-        paths: Vec<String>,
+        paths: Array,
         payloads: Array,
     ) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
         let budget = self.session.budget();
-        if paths.len() != payloads.length() as usize || paths.is_empty() {
+        let count = paths.length();
+        if count != payloads.length() || count == 0 {
             return Err(invalid(
                 "asset paths and payloads must have the same nonzero count",
             ));
         }
-        if paths.len() > budget.max_asset_files {
+        if count as usize > budget.max_asset_files {
             return Err(over_budget(format!(
                 "asset count exceeds {}",
                 budget.max_asset_files
             )));
         }
+        let paths = crate::checked_paths(&paths, count, budget.max_request_bytes as u64, || {
+            over_budget("asset paths exceed the UTF-8 byte limit")
+        })?;
         let mut seen = BTreeSet::new();
         for path in &paths {
             let normalized = bundle_path(path).map_err(|error| invalid(error.message()))?;

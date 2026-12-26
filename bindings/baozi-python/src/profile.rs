@@ -1,7 +1,8 @@
+use baozi::model::ModelBudget;
 use baozi::model::profile::Profile2D as CoreProfile;
 use pyo3::prelude::*;
 
-use crate::error;
+use crate::{error, extract};
 
 type Point = [f64; 2];
 
@@ -47,8 +48,36 @@ impl Profile2D {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (outer, holes=Vec::new()))]
-    fn from_loops(py: Python<'_>, outer: Vec<Point>, holes: Vec<Vec<Point>>) -> PyResult<Self> {
+    #[pyo3(signature = (outer, holes=None))]
+    fn from_loops(
+        py: Python<'_>,
+        outer: &Bound<'_, PyAny>,
+        holes: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let budget = ModelBudget::default();
+        let mut bytes = budget.max_memory_bytes;
+        let mut points = budget.max_profile_points;
+        let exceeded = || extract::model_limit(py, "profile exceeds the point or loop budget");
+        let mut read_loop = |input: &Bound<'_, PyAny>, remaining: &mut usize| {
+            let row: Vec<Point> =
+                extract::sequence(input, points, remaining, exceeded, |point, _| {
+                    point.extract()
+                })?;
+            points -= row.len();
+            Ok(row)
+        };
+        let outer = read_loop(outer, &mut bytes)?;
+        // Each valid loop needs at least three points. Also bound empty loops.
+        let holes = match holes {
+            Some(input) => extract::sequence(
+                input,
+                budget.max_profile_points / 3,
+                &mut bytes,
+                exceeded,
+                read_loop,
+            )?,
+            None => Vec::new(),
+        };
         py.detach(|| CoreProfile::from_loops(outer, holes))
             .map(Self)
             .map_err(|err| error::model(py, err))
