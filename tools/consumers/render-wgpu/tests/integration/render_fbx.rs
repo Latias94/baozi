@@ -1,5 +1,4 @@
-#[path = "../common/animated_roundtrip.rs"]
-mod animated_roundtrip;
+use crate::animated_roundtrip;
 
 use std::path::Path;
 

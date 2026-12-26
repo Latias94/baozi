@@ -1,5 +1,13 @@
 #![forbid(unsafe_code)]
 
+#[path = "../support/m5_assets.rs"]
+#[allow(dead_code)]
+mod m5_assets;
+
+#[path = "../support/mcp_stdio.rs"]
+#[allow(dead_code)]
+mod mcp_stdio;
+
 mod audit_regressions;
 mod bake_frame;
 mod build_cli;

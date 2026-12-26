@@ -803,8 +803,10 @@ mod tests {
             ..Default::default()
         };
         // A 4-corner strip expands to 2 triangles = 6 output corners on reflection.
-        let mut budget = crate::PostProcessBudget::default();
-        budget.max_indices = 4;
+        let budget = crate::PostProcessBudget {
+            max_indices: 4,
+            ..Default::default()
+        };
         let mut ctx = PassContext::new().with_budget(budget);
         let err = PreTransformVertices.run(&mut scene, &mut ctx).unwrap_err();
         assert!(

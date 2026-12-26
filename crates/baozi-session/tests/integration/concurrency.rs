@@ -13,8 +13,7 @@ use baozi_eval::ContactMatingExemption;
 use baozi_session::*;
 
 #[allow(dead_code)]
-#[path = "../support/session.rs"]
-mod support;
+use crate::support;
 use support::{apply, edit};
 
 const WRITERS: usize = 8;

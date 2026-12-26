@@ -16,8 +16,7 @@ const PAINT_ROUGHNESS: f32 = 0.8;
 
 #[path = "../m10_bake_surface/atlas.rs"]
 mod atlas;
-#[path = "../../src/texture/png/test_decode.rs"]
-mod png;
+use crate::png;
 
 fn wear() -> Value {
     json!({

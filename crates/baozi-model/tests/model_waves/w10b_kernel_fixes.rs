@@ -19,8 +19,7 @@ use baozi_model::profile::Profile2D;
 use baozi_model::{CompileOptions, CompiledModel, ModelError, ModelLedger, Recipe, compile_recipe};
 use serde_json::{Value, json};
 
-#[path = "../../src/texture/png/test_decode.rs"]
-mod png;
+use crate::png;
 
 fn build(recipe: &Value) -> Result<CompiledModel, ModelError> {
     build_with_options(recipe, &CompileOptions::default())

@@ -1,6 +1,5 @@
 use crate::common;
-#[path = "../../../assets/tests/support/gltf_corpus.rs"]
-mod gltf_corpus;
+use crate::gltf_corpus;
 
 use std::path::Path;
 use std::process::Command;

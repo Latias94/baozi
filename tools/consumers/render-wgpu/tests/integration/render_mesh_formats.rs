@@ -1,6 +1,4 @@
-#[path = "../common/animated_roundtrip.rs"]
-#[allow(dead_code)]
-mod animated_roundtrip;
+use crate::animated_roundtrip;
 
 use std::path::Path;
 

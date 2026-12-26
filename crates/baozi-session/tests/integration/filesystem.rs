@@ -4,8 +4,7 @@ use baozi_session::*;
 use serde_json::json;
 
 #[allow(dead_code)]
-#[path = "../support/session.rs"]
-mod support;
+use crate::support;
 use support::{apply, edit, history, run};
 
 #[test]

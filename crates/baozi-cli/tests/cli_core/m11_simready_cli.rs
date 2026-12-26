@@ -7,8 +7,7 @@ use std::process::{Command, Output};
 use baozi::{AssetIo, ImportLimits, ZipAssetIo};
 use serde_json::{Value, json};
 
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 const ARM: &str = r#"bzi 1
 option up_axis = +Y

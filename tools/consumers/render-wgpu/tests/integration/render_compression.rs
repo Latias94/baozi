@@ -1,8 +1,7 @@
 #[allow(dead_code)]
 use crate::common;
 #[allow(dead_code)]
-#[path = "../../../assets/tests/support/gltf_corpus.rs"]
-mod gltf_corpus;
+use crate::gltf_corpus;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

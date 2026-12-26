@@ -1,6 +1,4 @@
-#[path = "../support/mcp_stdio.rs"]
-#[allow(dead_code)]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 use std::fs;
 use std::path::Path;

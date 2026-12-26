@@ -1,8 +1,7 @@
 use baozi_session::*;
 use serde_json::json;
 
-#[path = "../support/session.rs"]
-mod support;
+use crate::support;
 use support::{apply, edit, history, raw, run};
 
 #[test]

@@ -19,8 +19,7 @@ use baozi_model::recipe::text::{
 use baozi_model::{CompiledModel, ModelErrorKind, Recipe, compile_recipe};
 
 #[cfg(feature = "csg")]
-#[path = "../../src/texture/png/test_decode.rs"]
-mod png;
+use crate::png;
 
 fn parse(source: &str) -> Result<ParsedBziRecipe, TextError> {
     parse_recipe_bzi(

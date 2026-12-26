@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../src/texture/png/test_decode.rs"]
+#[allow(dead_code)]
+mod png;
+
 mod w10a_model_fixes;
 mod w10b_kernel_fixes;
 #[deny(missing_docs)]

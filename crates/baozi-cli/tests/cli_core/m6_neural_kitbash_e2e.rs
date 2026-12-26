@@ -6,8 +6,7 @@ use serde_json::{Value, json};
 
 #[path = "../support/m65_kitbash_assertions.rs"]
 mod assertions;
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 #[path = "../support/m6_neural_mesh.rs"]
 mod neural_mesh;
 use assertions::{

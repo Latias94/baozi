@@ -4,8 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 const MAIN: &str =
     "bzi 1\nuse \"./part.bzi\" as part\nbody = part.block()\nroot { source: body, name: body }\n";

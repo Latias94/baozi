@@ -80,8 +80,7 @@ use baozi_model::{
 };
 use serde_json::{Value, json};
 
-#[path = "../../src/texture/png/test_decode.rs"]
-mod png;
+use crate::png;
 
 fn build(json: &Value) -> Result<CompiledModel, ModelError> {
     let budget = ModelBudget::default();

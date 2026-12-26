@@ -12,8 +12,7 @@ use baozi_model::recipe::text::{NullResolver, TextParseBudget, check_recipe_bzi}
 use baozi_model::{CompileOptions, CompiledModel, ModelBudget, Recipe, compile_recipe};
 use serde_json::{Value, json};
 
-#[path = "../../src/texture/png/test_decode.rs"]
-mod png;
+use crate::png;
 
 use png::{DecodedPng, decode_png};
 

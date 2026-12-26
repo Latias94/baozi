@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../src/texture/png/test_decode.rs"]
+#[allow(dead_code)]
+mod png;
+
 mod m10_auto_uv;
 mod m10_auto_uv_compile;
 mod m10_bake_surface;

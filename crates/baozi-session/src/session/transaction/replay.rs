@@ -79,7 +79,7 @@ pub(super) fn replay_direct(
             .workspace
             .as_ref()
             .map(|tree| tree.binding.entry.as_path())
-            .or_else(|| match &original.binding_intent {
+            .or(match &original.binding_intent {
                 Some(crate::history::BindingIntent::Set(binding)) => Some(binding.entry.as_path()),
                 _ => None,
             });
@@ -123,7 +123,7 @@ fn commit_binding(commit: &crate::CommitRecord) -> Option<&crate::DiskRecipeBind
         .workspace
         .as_ref()
         .map(|tree| &tree.binding)
-        .or_else(|| match &commit.binding_intent {
+        .or(match &commit.binding_intent {
             Some(crate::history::BindingIntent::Set(binding)) => Some(binding),
             _ => None,
         })

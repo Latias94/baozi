@@ -1,5 +1,13 @@
 #![forbid(unsafe_code)]
 
+#[path = "../common/animated_roundtrip.rs"]
+#[allow(dead_code)]
+mod animated_roundtrip;
+
+#[path = "../../../assets/tests/support/gltf_corpus.rs"]
+#[allow(dead_code)]
+mod gltf_corpus;
+
 #[path = "../common/mod.rs"]
 mod common;
 

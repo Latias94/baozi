@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[path = "../support/mcp_stdio.rs"]
+#[allow(dead_code)]
+mod mcp_stdio;
+
 mod v020_hero_benchmarks;
 mod w10c_lint_and_dx;
 mod w11_cli_redesign;

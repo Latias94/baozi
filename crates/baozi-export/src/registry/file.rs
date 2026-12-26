@@ -226,7 +226,7 @@ fn dir_lock_key(directory: &Path) -> io::Result<DirLockKey> {
     {
         use std::os::unix::fs::MetadataExt;
         let meta = fs::metadata(&path)?;
-        return Ok(DirLockKey::Unix(meta.dev(), meta.ino()));
+        Ok(DirLockKey::Unix(meta.dev(), meta.ino()))
     }
     #[cfg(not(unix))]
     Ok(DirLockKey::Path(path))

@@ -5,8 +5,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-#[path = "../support/m5_assets.rs"]
-mod assets;
+use crate::m5_assets as assets;
 #[path = "../support/m5_delivery_remediation.rs"]
 mod delivery_remediation;
 #[path = "../support/m5_edit_remediation.rs"]

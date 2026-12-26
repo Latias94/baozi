@@ -8,8 +8,7 @@ use std::time::{Duration, SystemTime};
 use baozi::{Importer, Scene};
 use serde_json::{Value, json};
 
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 #[path = "../support/m65_recipe_checks.rs"]
 mod recipe_checks;
 

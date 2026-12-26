@@ -18,8 +18,7 @@ use baozi::{ExportMode, Exporter, ImportMode, Importer, Mat4, Quat, Scene, Scene
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 const ARMOR: &str = r#"bzi 1
 option up_axis = +Y

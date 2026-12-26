@@ -10,8 +10,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 const MAIN: &str =
     "bzi 1\nuse \"./rotor.bzi\" as rotor\nbody = rotor.make()\nnode { source: body }\n";

@@ -4,8 +4,7 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 const BOX: &str =
     "bzi 1\npart_box = box(10mm, 20mm, 30mm)\nnode { source: part_box, name: body }\n";

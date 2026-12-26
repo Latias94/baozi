@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[path = "../support/session.rs"]
+#[allow(dead_code)]
+mod support;
+
 mod checkout;
 mod concurrency;
 mod diagnostics;

@@ -6,11 +6,9 @@ use std::process::Command;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-#[path = "../support/m5_assets.rs"]
-mod assets;
+use crate::m5_assets as assets;
 
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 use mcp_stdio::{Server, initialize_params, tool_result};
 

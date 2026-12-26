@@ -25,8 +25,7 @@ use baozi::scene::{
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
-#[path = "../support/mcp_stdio.rs"]
-mod mcp_stdio;
+use crate::mcp_stdio;
 
 const ROUND_TRIP: &str = r#"bzi 1
 option up_axis = +Y
