@@ -86,7 +86,13 @@ impl EntryCache {
             match &*state {
                 CacheState::Ready(bytes) => return Ok(bytes.clone()),
                 CacheState::Empty => break,
-                CacheState::Loading => state = self.changed.wait(state).map_err(poisoned)?,
+                CacheState::Loading => {
+                    let (guard, _) = self
+                        .changed
+                        .wait_timeout(state, std::time::Duration::from_millis(25))
+                        .map_err(|_| io::Error::other("ZIP entry cache lock poisoned"))?;
+                    state = guard;
+                }
             }
         }
         *state = CacheState::Loading;

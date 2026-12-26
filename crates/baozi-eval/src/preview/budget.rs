@@ -295,7 +295,14 @@ impl Admission {
                 }
                 within(
                     "memory_bytes",
-                    working_bytes(pixels, &admission, &scratch, config, wide_bytes),
+                    working_bytes(
+                        input.scene,
+                        pixels,
+                        &admission,
+                        &scratch,
+                        config,
+                        wide_bytes,
+                    ),
                     budget.max_memory_bytes,
                 )?;
                 count_unrendered(primitive, count, &mut admission.coverage)?;
@@ -304,7 +311,14 @@ impl Admission {
         })?;
         admission.memory_bytes = within(
             "memory_bytes",
-            working_bytes(pixels, &admission, &scratch, config, wide_bytes),
+            working_bytes(
+                input.scene,
+                pixels,
+                &admission,
+                &scratch,
+                config,
+                wide_bytes,
+            ),
             budget.max_memory_bytes,
         )?;
         check_cancelled(input.cancellation)?;
@@ -446,15 +460,19 @@ impl Scratch {
 }
 
 fn working_bytes(
+    scene: &baozi_core::Scene,
     pixels: usize,
     admission: &Admission,
     scratch: &Scratch,
     config: &PreviewConfig,
     wide_bytes: usize,
 ) -> Option<usize> {
-    let evaluation = scratch
-        .evaluation_bytes()?
-        .checked_add(admission.material_samples.bytes()?)?;
+    let visibility_bytes = crate::occurrence::visibility_cache_bytes(scene)?;
+    let material_bytes = admission.material_samples.bytes()?;
+    let evaluation = scratch.evaluation_bytes()?.checked_add(material_bytes)?;
+    let scan_bytes = visibility_bytes
+        .checked_add(material_bytes)?
+        .checked_add(admission.focus.len())?;
     let views = Viewports::new(config.width as usize, config.height as usize, config.layout);
     let unlit_bytes = usize::from(ssao::needs_unlit_mask(config, &views)) * size_of::<bool>();
     let raster = pixels
@@ -482,7 +500,7 @@ fn working_bytes(
             _ => 0,
         };
     // Output geometry coexists with evaluation scratch, then with the frame and projection stream.
-    admission
+    let render_bytes = admission
         .vertices
         .checked_mul(size_of::<Vertex>())?
         .checked_add(admission.triangles.checked_mul(triangle_bytes)?)?
@@ -506,7 +524,8 @@ fn working_bytes(
                         .checked_mul(Sections::BYTES_PER_MESH)?,
                 )?
                 .checked_add(pixels.checked_mul(size_of::<bool>())?)?
-        })
+        })?;
+    Some(render_bytes.max(scan_bytes))
 }
 
 fn meshlet_bytes(vertices: usize, triangles: usize) -> usize {

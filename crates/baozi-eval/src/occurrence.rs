@@ -166,11 +166,12 @@ impl<'a> MeshSources<'a> {
             })
     }
 
-    pub(crate) fn with_visibility(
+    pub(crate) fn with_visibility_cached(
         self,
         include_empty: bool,
+        cached: bool,
     ) -> impl Iterator<Item = Result<(MeshPlacements<'a>, bool), EvalError>> {
-        let mut cache = VisibilityCache::default();
+        let mut cache = VisibilityCache::new(cached);
         self.selected().filter_map(move |source| {
             let source = match source {
                 Ok(source) if !include_empty && source.count() == 0 => return None,
@@ -181,12 +182,27 @@ impl<'a> MeshSources<'a> {
         })
     }
 
+    pub(crate) fn with_visibility(
+        self,
+        include_empty: bool,
+    ) -> impl Iterator<Item = Result<(MeshPlacements<'a>, bool), EvalError>> {
+        self.with_visibility_cached(include_empty, true)
+    }
+
+    pub(crate) fn visible_cached(
+        self,
+        cached: bool,
+    ) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
+        self.with_visibility_cached(false, cached)
+            .filter_map(|item| match item {
+                Ok((source, true)) => Some(Ok(source)),
+                Ok((_, false)) => None,
+                Err(error) => Some(Err(error)),
+            })
+    }
+
     pub(crate) fn visible(self) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
-        self.with_visibility(false).filter_map(|item| match item {
-            Ok((source, true)) => Some(Ok(source)),
-            Ok((_, false)) => None,
-            Err(error) => Some(Err(error)),
-        })
+        self.visible_cached(true)
     }
 }
 
@@ -198,13 +214,29 @@ struct NodeVisibility {
 
 // Each iterator belongs to exactly one scene and pose. A proxy's own hidden
 // state is independent of the effective visibility of its physical owner.
-#[derive(Default)]
 struct VisibilityCache {
+    cached: bool,
     nodes: Vec<NodeVisibility>,
     path: Vec<NodeId>,
 }
 
+/// Conservative upper bound for the temporary node-visibility cache and ancestor stack.
+pub(crate) fn visibility_cache_bytes(scene: &Scene) -> Option<usize> {
+    scene
+        .nodes
+        .len()
+        .checked_mul(size_of::<NodeVisibility>() + size_of::<NodeId>())
+}
+
 impl VisibilityCache {
+    fn new(cached: bool) -> Self {
+        Self {
+            cached,
+            nodes: Vec::new(),
+            path: Vec::new(),
+        }
+    }
+
     fn visible(
         &mut self,
         sources: MeshSources<'_>,
@@ -215,7 +247,7 @@ impl VisibilityCache {
         };
         let scene = sources.scene;
         check_cancelled(sources.cancellation)?;
-        if self.nodes.is_empty() {
+        if self.cached && self.nodes.is_empty() {
             self.nodes.try_reserve_exact(scene.nodes.len())?;
             self.nodes
                 .resize(scene.nodes.len(), NodeVisibility::default());
@@ -232,6 +264,18 @@ impl VisibilityCache {
         } else {
             instance.node
         };
+        if !self.cached {
+            for ancestor in MeshPlacements::ancestors(Some(root), scene, sources.cancellation) {
+                let (id, node) = ancestor?;
+                if !sources
+                    .pose
+                    .map_or(node.visible, |pose| pose.local_visibility()[id.index()])
+                {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         self.path.clear();
         let mut visible = true;
         for ancestor in MeshPlacements::ancestors(Some(root), scene, sources.cancellation) {
@@ -366,8 +410,10 @@ impl MeshPlacements<'_> {
         {
             return Ok(None);
         }
-        let leaf = &mut cache[instance.node.index()].collision_leaf;
-        if let Some(value) = *leaf {
+        if let Some(value) = cache
+            .get(instance.node.index())
+            .and_then(|n| n.collision_leaf)
+        {
             return Ok(if value { node.parent } else { None });
         }
         for (index, &id) in node.mesh_instances.iter().enumerate() {
@@ -379,11 +425,15 @@ impl MeshPlacements<'_> {
                 ))?
                 .collision_role;
             if role.is_visual() || !role.is_collision() {
-                *leaf = Some(false);
+                if let Some(slot) = cache.get_mut(instance.node.index()) {
+                    slot.collision_leaf = Some(false);
+                }
                 return Ok(None);
             }
         }
-        *leaf = Some(true);
+        if let Some(slot) = cache.get_mut(instance.node.index()) {
+            slot.collision_leaf = Some(true);
+        }
         Ok(node.parent)
     }
 

@@ -194,15 +194,14 @@ impl Scene {
         if cancellation.is_some_and(CoreToken::is_cancelled) {
             return Err(error::eval(py, EvalError::Cancelled));
         }
+        const MAX_JOINT_POSE_BYTES: usize = 4 * 1024 * 1024;
         let mut values = Vec::new();
-        let bytes = self
-            .limits
-            .max_custom_property_bytes
-            .min(self.limits.max_total_bytes);
+        let bytes = MAX_JOINT_POSE_BYTES
+            .min(usize::try_from(self.limits.max_total_bytes).unwrap_or(usize::MAX));
         for pair in extract::mapping(
             joint_values,
             self.limits.max_nodes,
-            usize::try_from(bytes).unwrap_or(usize::MAX),
+            bytes,
             || error::eval(py, EvalError::LimitExceeded("joint values")),
         )? {
             if cancellation.is_some_and(CoreToken::is_cancelled) {
@@ -233,14 +232,18 @@ impl Scene {
 
     #[getter]
     fn meshes(&self, py: Python<'_>) -> PyResult<Vec<Py<Mesh>>> {
-        let meshes = self.meshes.get_or_try_init(py, || -> PyResult<_> {
-            (0..self.inner.meshes.len())
-                .map(|index| {
+        let meshes = match self.meshes.get(py) {
+            Some(meshes) => meshes,
+            None => {
+                // Build outside PyOnceLock so signal handlers cannot re-enter initialization.
+                let mut built = Vec::with_capacity(self.inner.meshes.len());
+                for index in 0..self.inner.meshes.len() {
                     extract::checkpoint(py, index)?;
-                    Py::new(py, Mesh::new(Arc::clone(&self.inner), index))
-                })
-                .collect()
-        })?;
+                    built.push(Py::new(py, Mesh::new(Arc::clone(&self.inner), index))?);
+                }
+                self.meshes.get_or_init(py, || built)
+            }
+        };
         meshes
             .iter()
             .enumerate()

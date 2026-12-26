@@ -171,12 +171,27 @@ impl BakedMeshes {
     // Wait until every retained placement is known. The first variant may reuse
     // the source slot, but all variants require a temporary clone before commit.
     pub(super) fn prepare(
-        mut self,
+        self,
         scene: &mut Scene,
         ctx: &PassContext<'_>,
     ) -> Result<PreparedMeshes, PostProcessError> {
+        self.prepare_with_extra_memory(scene, 0, ctx)
+    }
+
+    pub(super) fn prepare_with_extra_memory(
+        mut self,
+        scene: &mut Scene,
+        extra_memory_bytes: usize,
+        ctx: &PassContext<'_>,
+    ) -> Result<PreparedMeshes, PostProcessError> {
         let mut budget = ctx.budget();
-        let mut charge_geometry = |mesh: &LogicalMesh| -> Result<(), PostProcessError> {
+        if budget.max_memory_bytes != usize::MAX {
+            budget.max_memory_bytes = budget
+                .max_memory_bytes
+                .checked_sub(extra_memory_bytes)
+                .ok_or_else(|| bake_limit("memory"))?;
+        }
+        let mut charge_existing = |mesh: &LogicalMesh| -> Result<(), PostProcessError> {
             for p in &mesh.primitives {
                 ctx.check_cancelled()?;
                 budget.max_vertices = budget
@@ -191,31 +206,59 @@ impl BakedMeshes {
             Ok(())
         };
         for mesh in &scene.meshes {
-            charge_geometry(mesh)?;
+            charge_existing(mesh)?;
         }
         let mut ids = reserved(self.variants.len())?;
         let mut next = scene.meshes.len();
-        for (source, _) in &self.variants {
+        for (source, transform) in &self.variants {
             ctx.check_cancelled()?;
             let mesh = &scene[*source];
+            let reflected = transform.normal.is_reflected();
+            let reuse_slot = !std::mem::replace(&mut self.retained[source.index()], true);
+            let mut reverse_bytes = 0_usize;
+            for p in &mesh.primitives {
+                ctx.check_cancelled()?;
+                let out_corners = baked_corner_count(p, reflected)?;
+                if reuse_slot {
+                    let growth = out_corners.saturating_sub(p.corner_count());
+                    budget.max_indices = budget
+                        .max_indices
+                        .checked_sub(growth)
+                        .ok_or_else(|| bake_limit("indices"))?;
+                } else {
+                    budget.max_vertices = budget
+                        .max_vertices
+                        .checked_sub(p.positions.len())
+                        .ok_or_else(|| bake_limit("vertices"))?;
+                    budget.max_indices = budget
+                        .max_indices
+                        .checked_sub(out_corners)
+                        .ok_or_else(|| bake_limit("indices"))?;
+                }
+                if budget.max_memory_bytes != usize::MAX && reflected {
+                    reverse_bytes = reverse_bytes
+                        .checked_add(reverse_winding_scratch_bytes(p, out_corners)?)
+                        .ok_or_else(|| bake_limit("memory"))?;
+                }
+            }
             if budget.max_memory_bytes != usize::MAX {
                 let bytes = super::clone_bytes::mesh(mesh, &|| ctx.check_cancelled())?;
                 budget.max_memory_bytes = budget
                     .max_memory_bytes
                     .checked_sub(bytes)
                     .and_then(|n| n.checked_sub(size_of::<LogicalMesh>()))
+                    .and_then(|n| n.checked_sub(reverse_bytes))
                     .ok_or_else(|| bake_limit("memory"))?;
             }
-            let id = if std::mem::replace(&mut self.retained[source.index()], true) {
-                charge_geometry(mesh)?;
+            let id = if reuse_slot {
+                *source
+            } else {
                 let id = MeshId::try_from(next)
                     .map_err(|_| PostProcessError::invalid("scene arena exceeds u32 indices"))?;
                 next = next
                     .checked_add(1)
                     .ok_or_else(|| PostProcessError::invalid("mesh arena size overflows"))?;
                 id
-            } else {
-                *source
             };
             ids.push(id);
         }
@@ -253,6 +296,82 @@ impl BakedMeshes {
 fn bake_limit(resource: &str) -> PostProcessError {
     crate::PostProcessErrorKind::LimitExceeded(format!("mesh baking {resource} budget exceeded"))
         .into()
+}
+
+fn baked_corner_count(p: &Primitive, reflected: bool) -> Result<usize, PostProcessError> {
+    if reflected
+        && matches!(
+            p.topology,
+            baozi_core::TopologyKind::TriangleStrip | baozi_core::TopologyKind::TriangleFan
+        )
+        && p.corner_count() > 0
+    {
+        p.face_count()
+            .checked_mul(3)
+            .ok_or_else(|| PostProcessError::invalid("reversed index count overflows"))
+    } else {
+        Ok(p.corner_count())
+    }
+}
+
+fn reverse_winding_scratch_bytes(
+    p: &Primitive,
+    out_corners: usize,
+) -> Result<usize, PostProcessError> {
+    use baozi_core::{AttributeDomain, TexcoordValues, TopologyKind};
+    if out_corners == 0
+        || !matches!(
+            p.topology,
+            TopologyKind::Triangles
+                | TopologyKind::TriangleStrip
+                | TopologyKind::TriangleFan
+                | TopologyKind::Polygons
+        )
+    {
+        return Ok(0);
+    }
+    let mut row_bytes = size_of::<usize>() + size_of::<u32>();
+    if p.normals
+        .as_ref()
+        .is_some_and(|a| a.domain == AttributeDomain::Corner)
+    {
+        row_bytes += size_of::<[f32; 3]>();
+    }
+    if p.tangents
+        .as_ref()
+        .is_some_and(|a| a.domain == AttributeDomain::Corner)
+    {
+        row_bytes += size_of::<[f32; 4]>();
+    }
+    if p.bitangents
+        .as_ref()
+        .is_some_and(|a| a.domain == AttributeDomain::Corner)
+    {
+        row_bytes += size_of::<[f32; 3]>();
+    }
+    for channel in &p.texcoords {
+        if channel.domain == AttributeDomain::Corner {
+            row_bytes += match channel.values {
+                TexcoordValues::Vec2(_) => size_of::<[f32; 2]>(),
+                TexcoordValues::Vec3(_) => size_of::<[f32; 3]>(),
+                _ => 0,
+            };
+        }
+    }
+    for channel in &p.colors {
+        if channel.domain == AttributeDomain::Corner {
+            row_bytes += size_of::<[f32; 4]>();
+        }
+    }
+    for attr in &p.custom_attributes {
+        if attr.domain == AttributeDomain::Corner && p.corner_count() > 0 {
+            let elems_per_corner = attr.data.len() / p.corner_count();
+            row_bytes = row_bytes.saturating_add(elems_per_corner.saturating_mul(size_of::<f64>()));
+        }
+    }
+    out_corners
+        .checked_mul(row_bytes)
+        .ok_or_else(|| bake_limit("memory"))
 }
 
 pub(super) struct PreparedMeshes {
@@ -653,5 +772,44 @@ mod tests {
         let tangents = scene[baked.mesh].primitives[0].tangents.as_ref().unwrap();
         assert_eq!(tangents.basis, TangentBasis::Unknown);
         assert_eq!(tangents.values, [[-1.0, 0.0, 0.0, 0.25]; 3]);
+    }
+
+    #[test]
+    fn reflected_triangle_strip_charges_expanded_output_indices_budget() {
+        let reflected = AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(-1.0, 1.0, 1.0),
+        };
+        let mut scene = Scene {
+            roots: vec![NodeId(0)],
+            nodes: vec![{
+                let mut node = Node::new();
+                node.transform = reflected;
+                node.mesh_instances = vec![MeshInstanceId(0)];
+                node
+            }],
+            mesh_instances: vec![MeshInstance::new(MeshId(0), NodeId(0))],
+            meshes: vec![LogicalMesh::new(vec![Primitive::new(
+                TopologyKind::TriangleStrip,
+                vec![
+                    [0.0_f32, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                ]
+                .into(),
+            )])],
+            ..Default::default()
+        };
+        // A 4-corner strip expands to 2 triangles = 6 output corners on reflection.
+        let mut budget = crate::PostProcessBudget::default();
+        budget.max_indices = 4;
+        let mut ctx = PassContext::new().with_budget(budget);
+        let err = PreTransformVertices.run(&mut scene, &mut ctx).unwrap_err();
+        assert!(
+            matches!(err.kind(), crate::PostProcessErrorKind::LimitExceeded(_)),
+            "expected indices budget error, got {err:?}"
+        );
     }
 }

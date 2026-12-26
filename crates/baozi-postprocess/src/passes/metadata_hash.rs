@@ -5,6 +5,24 @@ use std::{
     mem::discriminant,
 };
 
+pub(super) fn metadata_map_has_nan(metadata: &MetadataMap) -> bool {
+    metadata.values().any(metadata_has_nan)
+}
+
+fn metadata_has_nan(value: &MetadataValue) -> bool {
+    use MetadataValue::*;
+    match value {
+        Float(v) => v.is_nan(),
+        Vec2(v) => v.iter().any(|x| x.is_nan()),
+        Vec3(v) => v.iter().any(|x| x.is_nan()),
+        Vec4(v) => v.iter().any(|x| x.is_nan()),
+        Mat4(v) => v.iter().flatten().any(|x| x.is_nan()),
+        Array(v) => v.iter().any(metadata_has_nan),
+        Map(v) => metadata_map_has_nan(v),
+        _ => false,
+    }
+}
+
 pub(super) fn hash_metadata_map(metadata: &MetadataMap, state: &mut impl Hasher) {
     metadata.len().hash(state);
     for (name, value) in metadata {

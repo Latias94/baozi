@@ -227,3 +227,79 @@ fn unfinished_batch_recovers_in_the_direction_of_visible_head() {
         assert!(!root.join("PUBLISH.json").exists());
     }
 }
+
+#[test]
+fn history_protects_unsaved_entry_after_non_workspace_commit() {
+    let ws = Workspace::new(ENTRY);
+    let synced = ws.summary().head;
+    // Commit a non-workspace structural edit directly via Session::execute so the latest
+    // CommitRecord has `workspace: None` while HEAD still carries the disk binding.
+    let renamed = ws
+        .session
+        .execute(
+            SessionRequest::Edit(EditRequest::new(
+                "rename-only",
+                synced.expected(),
+                vec![EditOp::SetName {
+                    name: Some("renamed".into()),
+                }],
+            )),
+            &ws.control,
+        )
+        .unwrap();
+    assert!(renamed.committed);
+
+    let external = ENTRY.replace("10mm", "25mm");
+    fs::write(&ws.entry, &external).unwrap();
+    let error = ws
+        .session
+        .execute_workspace(
+            serde_json::from_value(json!({
+                "tool": "history",
+                "action": "undo",
+                "request_id": "undo-after-rename",
+                "expected_head": renamed.head.expected(),
+            }))
+            .unwrap(),
+            &ws.entry,
+            &ws.control,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::HeadConflict);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), external);
+    assert_eq!(ws.session.head(&ws.control).unwrap(), renamed.head);
+}
+
+#[test]
+fn broken_sibling_does_not_mask_valid_entry_edits_on_history_move() {
+    let ws = Workspace::new(USE_HELPER);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    fs::write(&helper, HELPER).unwrap();
+    ws.summary();
+    let changed = ws
+        .write("entry.bzi", &format!("{USE_HELPER}# committed\n"))
+        .unwrap();
+
+    // User makes a valid edit in entry.bzi while helper.bzi is corrupted or deleted.
+    let valid_entry_edit = format!("{USE_HELPER}# user unsaved edit\n");
+    fs::write(&ws.entry, &valid_entry_edit).unwrap();
+    fs::write(&helper, BROKEN).unwrap();
+
+    let error = ws
+        .session
+        .execute_workspace(
+            serde_json::from_value(json!({
+                "tool": "history",
+                "action": "undo",
+                "request_id": "undo-with-broken-helper",
+                "expected_head": changed.head.expected(),
+            }))
+            .unwrap(),
+            &ws.entry,
+            &ws.control,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::HeadConflict);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), valid_entry_edit);
+    assert_eq!(ws.session.head(&ws.control).unwrap(), changed.head);
+}

@@ -77,7 +77,7 @@ pub struct CommitRecord {
     pub(crate) workspace: Option<crate::disk_recipe::SavedWorkspace>,
     // Explicit binding intent for plans that did not capture a native workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) binding_entry: Option<std::path::PathBuf>,
+    pub(crate) binding_intent: Option<BindingIntent>,
     /// Operation that created this commit.
     pub action: CommitAction,
     /// Artifacts produced by this commit.
@@ -88,6 +88,16 @@ pub struct CommitRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub(crate) audit: Option<AuditSnapshot>,
+}
+
+/// Explicit disk-recipe binding mutation recorded on a commit without a captured workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BindingIntent {
+    /// Explicitly clears any inherited disk-recipe binding.
+    Clear,
+    /// Explicitly sets the disk-recipe binding to a specific snapshot.
+    Set(crate::DiskRecipeBinding),
 }
 
 /// Current target of a named checkpoint.

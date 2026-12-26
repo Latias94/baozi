@@ -1172,6 +1172,8 @@ def test_tangent_stream_is_cached_read_only_and_survives_owner():
     with pytest.raises(ValueError, match="target_space"):
         scene.condition({"target_space": "unknown"})
     primitive = scene.condition({"generate_tangents": True}).meshes[0].primitives[0]
+    assert primitive.tangent_domain == "corner"
+    assert scene.meshes[0].primitives[0].tangent_domain is None
     view = primitive.tangents()
     assert view.shape == (3, 4)
     expected = view.copy()
@@ -1195,9 +1197,46 @@ def test_mapping_limits_count_repeated_items_and_utf8_bytes():
         scene.evaluate_joint_pose(Endless(joint=0))
     with pytest.raises(baozi3d.BaoziLimitExceededError, match="joint values"):
         scene.evaluate_joint_pose({"雪" * 1_500_000: 0})
+    # Zero custom-property budget must not block valid joint pose inputs.
+    no_props = baozi3d.load_file(
+        CORPUS / "gltf_import/triangle.glb",
+        limits={"max_custom_property_bytes": 0},
+    ).scene
+    assert len(no_props.evaluate_joint_pose({})) >= 0
     for options in [Endless(source_set=0), {"destination": "雪" * 22_000}]:
         with pytest.raises(ValueError, match="budget"):
             scene.condition(pack_uvs=options)
+
+
+def test_mating_exemptions_generator_stops_immediately_on_deep_memory_limit():
+    scene = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb").scene
+    emitted = 0
+    big = baozi3d.ContactMatingExemption(
+        target_leaf_nodes=[0],
+        child_leaf_nodes=[0],
+        reference_node=0,
+        plane_point_local=(0.0, 0.0, 0.0),
+        plane_normal_local=(0.0, 0.0, 1.0),
+        u_axis_local=(1.0, 0.0, 0.0),
+        v_axis_local=(0.0, 1.0, 0.0),
+        footprint_min_uv=(0.0, 0.0),
+        footprint_max_uv=(1.0, 1.0),
+        expected_gap_meters=0.0,
+        label="x" * (1024 * 1024),
+    )
+
+    def endless_big_exemptions():
+        nonlocal emitted
+        while True:
+            emitted += 1
+            yield big
+
+    with pytest.raises(baozi3d.BaoziLimitExceededError, match="contact mating exemptions"):
+        scene.audit(
+            check_contacts=True,
+            mating_exemptions=endless_big_exemptions(),
+        )
+    assert emitted <= 65
 
 
 def test_pipeline_options_have_runtime_type_hints():

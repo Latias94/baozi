@@ -351,7 +351,7 @@ pub(crate) struct McpArgs {
     /// Maximum bytes in an incoming JSON-RPC line, excluding its newline [default: 16777216].
     #[arg(long, value_name = "BYTES", value_parser = positive_bytes)]
     pub(crate) max_message_bytes: Option<usize>,
-    /// Cumulative time to finish accepted work and flush stdout after stdin closes.
+    /// Cooperative cancellation deadline (ms) to finish accepted work and flush stdout after stdin closes.
     #[arg(long, value_name = "MS", default_value_t = 8000)]
     pub(crate) drain_timeout_ms: u64,
 }

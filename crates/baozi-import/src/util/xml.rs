@@ -57,6 +57,67 @@ pub fn probe_root_element(header: &[u8]) -> Option<RootProbe> {
     }
 }
 
+/// Reads an unprefixed root element name from a UTF-8 XML header, allowing the root
+/// start tag's attributes to extend past the probe buffer once the name and a legal
+/// delimiter have been seen. Rejects DTDs, prefixes, and UTF-16 BOMs.
+pub fn probe_unprefixed_root_name(header: &[u8]) -> Option<String> {
+    if header.starts_with(&[0xFE, 0xFF]) || header.starts_with(&[0xFF, 0xFE]) {
+        return None;
+    }
+    let mut reader = quick_xml::NsReader::from_reader(header);
+    reader.config_mut().check_comments = true;
+    loop {
+        let before = usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_resolved_event() {
+            Ok((namespace, RawEvent::Start(tag) | RawEvent::Empty(tag))) => {
+                check_qualified_name(tag.name()).ok()?;
+                if matches!(namespace, ResolveResult::Unknown(_)) || tag.name().prefix().is_some() {
+                    return None;
+                }
+                return Some(tag.local_name().into_inner().to_owned());
+            }
+            Ok((_, RawEvent::Decl(_) | RawEvent::Comment(_) | RawEvent::PI(_))) => {}
+            Ok((_, RawEvent::Text(text))) if text.trim().is_empty() => {}
+            Err(quick_xml::Error::Syntax(quick_xml::errors::SyntaxError::UnclosedTag)) => {
+                return truncated_unprefixed_root_name(header.get(before..)?);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn truncated_unprefixed_root_name(tail: &[u8]) -> Option<String> {
+    let tail = tail.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(tail);
+    let trimmed = tail
+        .iter()
+        .position(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .map(|i| &tail[i..])?;
+    if !trimmed.starts_with(b"<")
+        || trimmed.starts_with(b"<!")
+        || trimmed.starts_with(b"<?")
+        || trimmed.starts_with(b"</")
+    {
+        return None;
+    }
+    let rest = &trimmed[1..];
+    let end = rest
+        .iter()
+        .position(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))?;
+    let name = std::str::from_utf8(&rest[..end]).ok()?;
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_' || !first.is_ascii()) {
+        return None;
+    }
+    if name.contains(':')
+        || !chars
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') || !c.is_ascii())
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
 /// Limits and event settings for an XML reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

@@ -49,13 +49,11 @@ impl OperationControl {
             return Err(PyTypeError::new_err("on_progress must be callable"));
         }
         let cancellation = cancellation.map_or_else(CoreToken::new, |token| token.get().0.clone());
-        let progress = callback.map(|callback| {
-            Arc::new(PythonProgress {
-                cancellation: cancellation.clone(),
-                callback,
-                error: OnceLock::new(),
-            })
-        });
+        let progress = Some(Arc::new(PythonProgress {
+            cancellation: cancellation.clone(),
+            callback,
+            error: OnceLock::new(),
+        }));
         Ok(Self {
             cancellation,
             progress,
@@ -104,7 +102,7 @@ impl OperationControl {
 
 pub(crate) struct PythonProgress {
     cancellation: CoreToken,
-    callback: Py<PyAny>,
+    callback: Option<Py<PyAny>>,
     error: OnceLock<PyErr>,
 }
 
@@ -117,15 +115,17 @@ impl PythonProgress {
             if self.cancellation.is_cancelled() {
                 return;
             }
-            let event = ProgressEvent {
-                stage: stage.to_owned(),
-                fraction,
-                path: path.map(str::to_owned),
-            };
-            if let Err(error) = py
-                .check_signals()
-                .and_then(|()| self.callback.call1(py, (event,)))
-            {
+            if let Err(error) = py.check_signals().and_then(|()| {
+                if let Some(callback) = &self.callback {
+                    let event = ProgressEvent {
+                        stage: stage.to_owned(),
+                        fraction,
+                        path: path.map(str::to_owned),
+                    };
+                    callback.call1(py, (event,))?;
+                }
+                Ok(())
+            }) {
                 self.cancellation.cancel();
                 let _ = self.error.set(error);
             }

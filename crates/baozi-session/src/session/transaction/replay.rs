@@ -73,7 +73,19 @@ pub(super) fn replay_direct(
     authorized: Option<&Path>,
 ) -> Result<Option<SessionReceipt>, SessionError> {
     if authorized.is_some() && index.entries.contains_key(id) {
-        check_binding(store, head, index, id, authorized)?;
+        let entry = &index.entries[id];
+        let original = load_commit(store, head, &entry.commit_id, entry.commit_seq)?;
+        let original_entry = original
+            .workspace
+            .as_ref()
+            .map(|tree| tree.binding.entry.as_path())
+            .or_else(|| match &original.binding_intent {
+                Some(crate::history::BindingIntent::Set(binding)) => Some(binding.entry.as_path()),
+                _ => None,
+            });
+        if original_entry != authorized {
+            return Err(intent_conflict());
+        }
     }
     index.replay(store, &head.public, id, digest)
 }
@@ -83,20 +95,38 @@ pub(super) fn check_binding(
     head: &HeadManifest,
     index: &ReceiptIndex,
     id: &str,
-    requested: Option<&Path>,
+    requested: Option<&Option<crate::DiskRecipeBinding>>,
 ) -> Result<(), SessionError> {
     let entry = &index.entries[id];
     let original = load_commit(store, head, &entry.commit_id, entry.commit_seq)?;
-    if original
-        .workspace
-        .as_ref()
-        .map(|tree| tree.binding.entry.as_path())
-        .or(original.binding_entry.as_deref())
-        != requested
-    {
+    let recorded_after = commit_binding(&original);
+    let baseline_binding = original
+        .parent_commit
+        .as_deref()
+        .and_then(|parent_id| {
+            let parent_seq = original.commit_seq.checked_sub(1)?;
+            load_commit(store, head, parent_id, parent_seq).ok()
+        })
+        .and_then(|parent| commit_binding(&parent).cloned());
+    let requested_after = match requested {
+        None => baseline_binding.as_ref(),
+        Some(explicit) => explicit.as_ref(),
+    };
+    if recorded_after != requested_after {
         return Err(intent_conflict());
     }
     Ok(())
+}
+
+fn commit_binding(commit: &crate::CommitRecord) -> Option<&crate::DiskRecipeBinding> {
+    commit
+        .workspace
+        .as_ref()
+        .map(|tree| &tree.binding)
+        .or_else(|| match &commit.binding_intent {
+            Some(crate::history::BindingIntent::Set(binding)) => Some(binding),
+            _ => None,
+        })
 }
 
 pub(super) fn intent_conflict() -> SessionError {

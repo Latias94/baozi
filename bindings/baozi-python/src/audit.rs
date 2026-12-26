@@ -140,15 +140,19 @@ fn collect_handles(
 ) -> PyResult<Vec<ContactMatingExemption>> {
     check_cancelled(cancellation).map_err(|err| error::eval(py, err))?;
     let limit = max_memory_bytes / size_of::<CoreExemption>();
-    let mut remaining = max_memory_bytes;
+    let mut handle_remaining = max_memory_bytes;
+    let mut deep_remaining = max_memory_bytes;
     crate::extract::sequence(
         items,
         limit,
-        &mut remaining,
+        &mut handle_remaining,
         || error::eval(py, EvalError::LimitExceeded("contact mating exemptions")),
         |item, _| {
             check_cancelled(cancellation).map_err(|err| error::eval(py, err))?;
-            Ok(item.cast::<ContactMatingExemption>()?.get().clone())
+            let exemption = item.cast::<ContactMatingExemption>()?.get();
+            contact::charge_exemption_bytes(&mut deep_remaining, exemption)
+                .map_err(|err| error::eval(py, err))?;
+            Ok(exemption.clone())
         },
     )
 }

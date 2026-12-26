@@ -51,7 +51,7 @@ fn commit_record(head: &SessionHead) -> CommitRecord {
         recipe_rev: None,
         input_protection: None,
         workspace: None,
-        binding_entry: None,
+        binding_intent: None,
         action: CommitAction::CheckpointCreate,
         artifacts: Vec::new(),
         build_key: None,

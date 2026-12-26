@@ -529,13 +529,14 @@ impl Loader<'_, '_> {
         } else {
             Cow::Owned(
                 self.resolver
-                    .load_bounded(&id.path, remaining)
-                    .map_err(|error| {
-                        TextError::coded(
+                    .load_bounded_error(&id.path, remaining)
+                    .map_err(|error| match error.kind {
+                        crate::ModelErrorKind::InvalidRecipe => TextError::coded(
                             "bzi.module_load",
                             import_span,
-                            format!("could not load {:?}: {error}", id.path),
-                        )
+                            format!("could not load {:?}: {}", id.path, error.message),
+                        ),
+                        _ => TextError::at(error, import_span),
                     })?,
             )
         };

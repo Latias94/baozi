@@ -157,6 +157,29 @@ impl ContactMatingExemption {
     }
 }
 
+/// Charges the full owned byte footprint of a contact mating exemption against `remaining`.
+pub(super) fn charge_exemption_bytes(
+    remaining: &mut usize,
+    item: &ContactMatingExemption,
+) -> Result<(), EvalError> {
+    let source = item.0.as_ref();
+    charge(remaining, 1, size_of::<CoreExemption>())?;
+    charge(
+        remaining,
+        source.target_leaf_nodes.len(),
+        size_of::<baozi::scene::NodeId>(),
+    )?;
+    charge(
+        remaining,
+        source.child_leaf_nodes.len(),
+        size_of::<baozi::scene::NodeId>(),
+    )?;
+    if let Some(label) = &source.label {
+        charge(remaining, label.len(), 1)?;
+    }
+    Ok(())
+}
+
 /// Copies borrowed declarations only after detaching, within the contact memory allowance.
 pub(super) fn copy_exemptions(
     items: &[ContactMatingExemption],

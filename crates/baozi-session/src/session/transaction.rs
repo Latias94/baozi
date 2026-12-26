@@ -232,12 +232,18 @@ impl Session {
             }
             candidate
         };
-        let binding_entry = annotations
-            .disk_recipe
-            .as_ref()
-            .and_then(Option::as_ref)
-            .filter(|_| candidate.workspace.is_none())
-            .map(|binding| binding.entry.clone());
+        let binding_intent = if candidate.workspace.is_some() {
+            None
+        } else {
+            match &annotations.disk_recipe {
+                None => baseline
+                    .disk_recipe
+                    .clone()
+                    .map(crate::history::BindingIntent::Set),
+                Some(None) => Some(crate::history::BindingIntent::Clear),
+                Some(Some(binding)) => Some(crate::history::BindingIntent::Set(binding.clone())),
+            }
+        };
         let disk_recipe = annotations
             .disk_recipe
             .unwrap_or_else(|| baseline.disk_recipe.clone());
@@ -269,7 +275,7 @@ impl Session {
             recipe_rev: candidate.recipe_rev,
             input_protection: candidate.input_protection,
             workspace: candidate.workspace,
-            binding_entry,
+            binding_intent,
             action: candidate.action,
             artifacts: receipt.artifacts.clone(),
             build_key: receipt.build_key.clone(),
@@ -405,15 +411,13 @@ impl Session {
                 _ => error,
             },
         )?;
-        if let Some(binding) = &annotations.disk_recipe {
-            check_binding(
-                store,
-                head,
-                index,
-                request.mutation().unwrap().0,
-                binding.as_ref().map(|binding| binding.entry.as_path()),
-            )?;
-        }
+        check_binding(
+            store,
+            head,
+            index,
+            request.mutation().unwrap().0,
+            annotations.disk_recipe.as_ref(),
+        )?;
         let digest = self.intent_digest(&request);
         if digest
             .as_ref()

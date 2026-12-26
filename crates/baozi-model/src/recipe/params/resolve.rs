@@ -372,7 +372,7 @@ impl Resolver<'_> {
         value: &mut Value,
         shape: Shape,
         material_selector: bool,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<(), Box<ResolveError>> {
         if self.account_work {
             self.control.check()?;
             self.ledger.charge_work(1)?;
@@ -396,9 +396,9 @@ impl Resolver<'_> {
                     NodeFields::new(object.get("op").and_then(Value::as_str).unwrap_or_default())
                 });
                 if matches!(shape, Shape::Literal) && object.keys().any(|k| k.starts_with('$')) {
-                    let mut error = ResolveError::from(invalid(
+                    let mut error = Box::new(ResolveError::from(invalid(
                         "template marker is forbidden at this literal position",
-                    ));
+                    )));
                     error.site = ResolveSite::Marker;
                     return Err(error);
                 }
@@ -449,14 +449,20 @@ impl Resolver<'_> {
             Value::Bool(flag) => self.bytes(if *flag { 4 } else { 5 })?,
             Value::Null => self.bytes(4)?,
         }
-        if self.account_work
-            && shape == Shape::Record(RecordKind::KinematicJoint)
-            && (value.get("actuator").is_some_and(Value::is_object)
-                || value.get("mimic").is_some_and(Value::is_object))
+        if self.account_work && shape == Shape::Record(RecordKind::KinematicJoint) {
+            self.validate_joint_settings(value)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn validate_joint_settings(&mut self, value: &Value) -> Result<(), Box<ResolveError>> {
+        if value.get("actuator").is_some_and(Value::is_object)
+            || value.get("mimic").is_some_and(Value::is_object)
         {
             // Validate resolved settings while the joint's source path is still available.
             decode::charge_decode(self.ledger, value)?;
-            if let Ok(joint) = JointAuthoringDef::deserialize(&*value) {
+            if let Ok(joint) = JointAuthoringDef::deserialize(value) {
                 joint.validate_settings()?;
             }
         }
@@ -470,7 +476,7 @@ impl Resolver<'_> {
         shape: Shape,
         material_selector: bool,
         needs_comma: bool,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<(), Box<ResolveError>> {
         self.bytes(1 + usize::from(needs_comma))?;
         self.string(key)?;
         self.walk(value, shape, material_selector)
@@ -480,22 +486,27 @@ impl Resolver<'_> {
             })
     }
 
+    #[inline(never)]
     fn marker(
         &mut self,
         value: &mut Value,
         scalar: Scalar,
         material_selector: bool,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<(), Box<ResolveError>> {
         let object = value.as_object().expect("marker object");
         if object.len() != 1 {
-            return Err(invalid("scalar marker must contain exactly one key").into());
+            return Err(Box::new(
+                invalid("scalar marker must contain exactly one key").into(),
+            ));
         }
         let (key, text) = object.iter().next().expect("one marker key");
         let text = text
             .as_str()
             .ok_or_else(|| invalid("scalar marker value must be a string"))?;
         if !matches!(key.as_str(), "$param" | "$expr") {
-            return Err(invalid(format!("unknown scalar marker {key:?}")).into());
+            return Err(Box::new(
+                invalid(format!("unknown scalar marker {key:?}")).into(),
+            ));
         }
         // Legacy documents are exempt until a real marker makes them templates.
         self.limit_expansion = true;
@@ -531,12 +542,14 @@ impl Resolver<'_> {
                     &mut self.steps,
                     matches!(scalar, Scalar::U64),
                 )
-                .map_err(|(error, expression_offset, code)| ResolveError {
-                    site: ResolveSite::Expression {
-                        offset: expression_offset,
-                        code,
-                    },
-                    ..ResolveError::from(error)
+                .map_err(|(error, expression_offset, code)| {
+                    Box::new(ResolveError {
+                        site: ResolveSite::Expression {
+                            offset: expression_offset,
+                            code,
+                        },
+                        ..ResolveError::from(error)
+                    })
                 })?,
                 scalar,
             )?,
@@ -580,6 +593,12 @@ impl From<ModelError> for ResolveError {
             path: Vec::new(),
             site: ResolveSite::Value,
         }
+    }
+}
+
+impl From<ModelError> for Box<ResolveError> {
+    fn from(error: ModelError) -> Self {
+        Self::new(ResolveError::from(error))
     }
 }
 

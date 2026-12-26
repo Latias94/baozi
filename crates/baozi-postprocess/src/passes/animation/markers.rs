@@ -59,6 +59,15 @@ pub(super) fn sanitize_markers(
         keep.try_reserve_exact(markers.len())?;
         for (idx, marker) in markers.iter().enumerate() {
             checkpoint(Some(ctx), idx)?;
+            // NaN metadata/duration values are non-reflexive under equality, so a marker
+            // containing NaN can never duplicate another distinct marker; bypass the map
+            // to avoid O(N^2) hash bucket collisions on identical NaN bit patterns.
+            if marker.duration.is_some_and(f64::is_nan)
+                || crate::passes::metadata_hash::metadata_map_has_nan(&marker.metadata)
+            {
+                keep.push(true);
+                continue;
+            }
             let duplicate = match latest.entry(MarkerKey(marker)) {
                 Entry::Vacant(slot) => {
                     slot.insert(marker.time);

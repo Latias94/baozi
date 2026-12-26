@@ -55,17 +55,21 @@ impl Mesh {
 
     #[getter]
     fn primitives<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let primitives = self.primitives.get_or_try_init(py, || {
-            (0..self.mesh().primitives.len())
-                .map(|index| {
+        let primitives = match self.primitives.get(py) {
+            Some(primitives) => primitives,
+            None => {
+                // Build outside PyOnceLock so signal handlers cannot re-enter initialization.
+                let mut built = Vec::with_capacity(self.mesh().primitives.len());
+                for index in 0..self.mesh().primitives.len() {
                     crate::extract::checkpoint(py, index)?;
-                    Py::new(
+                    built.push(Py::new(
                         py,
                         Primitive::new(Arc::clone(&self.scene), self.index, index),
-                    )
-                })
-                .collect::<PyResult<_>>()
-        })?;
+                    )?);
+                }
+                self.primitives.get_or_init(py, || built)
+            }
+        };
         PyList::new(py, primitives.iter().map(|primitive| primitive.bind(py)))
     }
 }
@@ -162,6 +166,14 @@ impl Primitive {
             .normals
             .as_ref()
             .map(|normals| domain_name(normals.domain))
+    }
+
+    #[getter]
+    fn tangent_domain(&self) -> Option<&'static str> {
+        self.primitive()
+            .tangents
+            .as_ref()
+            .map(|tangents| domain_name(tangents.domain))
     }
 
     #[getter]

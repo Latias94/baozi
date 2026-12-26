@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, BufWriter, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, PoisonError, TryLockError, Weak},
 };
 
@@ -212,17 +212,37 @@ impl Drop for SidecarBackup {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum DirLockKey {
+    #[cfg(unix)]
+    Unix(u64, u64),
+    #[cfg(not(unix))]
+    Path(std::path::PathBuf),
+}
+
+fn dir_lock_key(directory: &Path) -> io::Result<DirLockKey> {
+    let path = fs::canonicalize(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&path)?;
+        return Ok(DirLockKey::Unix(meta.dev(), meta.ino()));
+    }
+    #[cfg(not(unix))]
+    Ok(DirLockKey::Path(path))
+}
+
 fn publication_lock(directory: &Path) -> Result<Arc<Mutex<()>>, ExportError> {
     use std::collections::BTreeMap;
-    static LOCKS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
-    let path = fs::canonicalize(directory)?;
+    static LOCKS: Mutex<BTreeMap<DirLockKey, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let key = dir_lock_key(directory)?;
     let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(lock) = locks.get(&path).and_then(Weak::upgrade) {
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
         return Ok(lock);
     }
     locks.retain(|_, lock| lock.strong_count() > 0);
     let lock = Arc::new(Mutex::new(()));
-    locks.insert(path, Arc::downgrade(&lock));
+    locks.insert(key, Arc::downgrade(&lock));
     Ok(lock)
 }
 

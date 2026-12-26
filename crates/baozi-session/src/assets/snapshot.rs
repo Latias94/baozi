@@ -359,9 +359,27 @@ impl<'a> ScopeIo<'a> {
             cache.entry(path.clone()).or_default().clone()
         };
         let mut snapshot = cell.lock().expect("asset snapshot");
-        check_cancelled(self.control)?;
+        let cleanup_empty = |snapshot: &Snapshot| {
+            if matches!(snapshot, Snapshot::Empty) {
+                let mut cache = source.cache.lock().expect("asset snapshot cache");
+                if let Some(existing) = cache.get(path)
+                    && Arc::ptr_eq(existing, &cell)
+                    && Arc::strong_count(&cell) == 2
+                {
+                    cache.remove(path);
+                }
+            }
+        };
+        if let Err(error) = check_cancelled(self.control) {
+            cleanup_empty(&snapshot);
+            return Err(error);
+        }
         let mut state = self.state.lock().expect("asset scope");
-        check_cancelled(self.control)?;
+        if let Err(error) = check_cancelled(self.control) {
+            drop(state);
+            cleanup_empty(&snapshot);
+            return Err(error);
+        }
         if let Some(bytes) = state.accessed.get(path) {
             check_limit(
                 "primary asset bytes",
@@ -375,6 +393,8 @@ impl<'a> ScopeIo<'a> {
             state
                 .refusal
                 .get_or_insert_with(|| backend_error(path.as_str(), &error));
+            drop(state);
+            cleanup_empty(&snapshot);
             return Err(error);
         }
         drop(state);
@@ -408,6 +428,8 @@ impl<'a> ScopeIo<'a> {
                 state
                     .refusal
                     .get_or_insert_with(|| backend_error(path.as_str(), &error));
+                drop(state);
+                cleanup_empty(&snapshot);
                 return Err(error);
             }
         };

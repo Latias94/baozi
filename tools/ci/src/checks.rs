@@ -737,6 +737,8 @@ mod tests {
                 "baozi-model",
                 "baozi-postprocess",
                 "baozi-session",
+                "base64",
+                "same-file",
                 "serde",
                 "serde_json",
                 "sha2",

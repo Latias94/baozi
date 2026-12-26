@@ -35,7 +35,7 @@ pub enum RenderMode {
     #[serde(alias = "pbr")]
     Shaded,
     /// Shaded preview with an explicit lighting style, encoded in `RenderSpec` as `shading`.
-    #[serde(skip_deserializing)]
+    #[serde(skip)]
     ShadedWith(RenderShading),
     /// Physical contact and clearance.
     Contact,

@@ -295,12 +295,16 @@ def _vector(values: abc.Sequence[_Number], length: int = 3, *, preserve_zero: bo
     return result
 
 
+_MAX_DECLARATIVE_CONTROL_POINTS = 65_536
+
+
 def _path_vectors(points: abc.Iterable[abc.Sequence[_Number]], closed: _Flag, *,
-                  preserve_zero: bool = False) -> abc.Iterator[tuple[_Number, ...]]:
+                  preserve_zero: bool = False,
+                  limit: int | None = None) -> abc.Iterator[tuple[_Number, ...]]:
     # Symbolic paths need a bounded snapshot before literal validation can run.
-    limit = _native._MAX_PATH_SEGMENTS + int(closed is not True)
+    cap = _native._MAX_PATH_SEGMENTS + int(closed is not True) if limit is None else limit
     for index, point in enumerate(points):
-        if index >= limit:
+        if index >= cap:
             error = _native.BaoziLimitExceededError("path exceeds the segment budget")
             error.code = "model.budget_exceeded"
             raise error
@@ -385,8 +389,14 @@ class PathSpec:
     @staticmethod
     def catmull_rom(control_points: abc.Iterable[abc.Sequence[_Number]], closed: _Flag, segments_per_span: _Count, *,
                     up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> PathSpec:
-        return PathSpec._curve("catmull_rom", up_hint, twist_deg, control_points=list(_path_vectors(control_points, closed)),
-                               closed=closed, segments_per_span=segments_per_span)
+        return PathSpec._curve(
+            "catmull_rom",
+            up_hint,
+            twist_deg,
+            control_points=list(_path_vectors(control_points, closed, limit=_MAX_DECLARATIVE_CONTROL_POINTS)),
+            closed=closed,
+            segments_per_span=segments_per_span,
+        )
 
 
 @dataclass(frozen=True)

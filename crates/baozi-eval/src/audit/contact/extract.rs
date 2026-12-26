@@ -46,7 +46,15 @@ pub(super) fn visit_sources(
     work: &mut Work<'_>,
     visit: impl FnMut(Source<'_>, &mut Work<'_>) -> WorkResult<()>,
 ) -> WorkResult<()> {
-    visit_placements(sources.scene, sources.visible(), work, visit)
+    let cache_bytes = crate::occurrence::visibility_cache_bytes(sources.scene);
+    let cached = cache_bytes
+        .filter(|&bytes| bytes > 0)
+        .is_some_and(|bytes| work.charge(Some(bytes)).is_ok());
+    let result = visit_placements(sources.scene, sources.visible_cached(cached), work, visit);
+    if cached && let Some(bytes) = cache_bytes {
+        work.bytes = work.bytes.saturating_sub(bytes);
+    }
+    result
 }
 
 pub(super) fn visit_placements<'a>(

@@ -159,6 +159,7 @@ def smoke(path: Path, data: bytes) -> None:
             assert_type(primitive.normals(), Optional[NDArray[np.float32]])
             assert_type(primitive.tangents(), Optional[NDArray[np.float32]])
             assert_type(primitive.normal_domain, Optional[Literal["vertex", "corner", "face", "unknown"]])
+            assert_type(primitive.tangent_domain, Optional[Literal["vertex", "corner", "face", "unknown"]])
             assert_type(primitive.texcoords(set=1), Optional[NDArray[np.float32]])
             assert_type(primitive.texcoord_sets, list[TexcoordInfo])
             for texcoord in primitive.texcoord_sets:

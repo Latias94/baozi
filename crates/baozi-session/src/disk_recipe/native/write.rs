@@ -13,6 +13,8 @@ use crate::materialize::paths::{
 use crate::store::disk_paths::{TempFile, sync_dir};
 use crate::{EditOp, SessionControl, SessionError, SessionErrorKind, error::invalid};
 
+mod protect;
+
 pub(crate) struct SourceBatch {
     pub(crate) overlay: BTreeMap<PathBuf, String>,
     pub(crate) written: BTreeSet<String>,
@@ -242,79 +244,6 @@ impl DiskWrite {
         Ok(())
     }
 
-    // Validate the very bytes that Change::check will compare again at install time.
-    // A broken entry must not hide a valid unsaved edit in a sibling module.
-    pub(crate) fn protect_history(
-        &mut self,
-        current: &WorkspaceTree,
-        budget: &crate::SessionBudget,
-        control: &SessionControl,
-    ) -> Result<(), SessionError> {
-        use baozi_model::recipe::text::format_source_bzi_with_control;
-        let entry = &current.binding.entry;
-        // An unused, explicitly authored module can be deleted without breaking the graph.
-        // A missing imported file, in contrast, is a repairable broken graph.
-        for id in &current.binding.written_paths {
-            let path = self.files.root_dir().join(id);
-            let exists = match self.changes.get(&path) {
-                Some(change) => change.before.is_some(),
-                None => path.try_exists()?,
-            };
-            if exists != current.sources.contains_key(id)
-                && !current
-                    .binding
-                    .module_paths
-                    .iter()
-                    .any(|import| current.aliases.get(import).unwrap_or(import) == id)
-            {
-                return Err(disk_changed());
-            }
-        }
-        for (id, committed) in &current.sources {
-            let path = self.files.root_dir().join(id);
-            if !self.changes.contains_key(&path) {
-                if !path.try_exists()? {
-                    continue;
-                }
-                let target = Target::canonical(&self.files, id)?;
-                self.add(target, None, true, control)?;
-                let change = self.changes.get_mut(&path).expect("captured path");
-                change.after.clone_from(&change.before);
-            }
-            let Some(before) = self.changes[&path]
-                .before
-                .as_ref()
-                .filter(|bytes| *bytes != committed)
-            else {
-                continue;
-            };
-            let Ok(source) = std::str::from_utf8(before) else {
-                continue;
-            };
-            let validation = if &path == entry {
-                super::Capture::new(&self.files, budget, control)
-                    .parse(source, &current.binding.params, budget)
-                    .map(|_| ())
-            } else {
-                format_source_bzi_with_control(
-                    source,
-                    &budget.model,
-                    &budget.text_parse_budget(),
-                    crate::revision::bzi_control(control),
-                )
-                .map(|_| ())
-            };
-            control.check()?;
-            match validation {
-                Ok(()) => return Err(disk_changed()),
-                Err(error) => {
-                    crate::DiskRecipeDiagnostic::from_disk_error(id, error, control)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn watch_entry(
         &mut self,
         entry: &Path,
@@ -440,6 +369,7 @@ impl DiskWrite {
             parents.insert(change.target.path.parent().expect("module parent"));
             journal.push(
                 relative_path(self.files.root_dir(), &change.target.path)?,
+                next.as_ref(),
                 backup.as_ref(),
                 change.before.as_deref(),
                 change.after.as_deref(),
@@ -465,11 +395,21 @@ impl DiskWrite {
             }
         }
         let mut installed = 0;
+        let mut dirty_install = false;
         let mut result = (|| {
             for (change, next, backup) in &mut staged {
                 self.root.metadata(self.root.path())?;
                 change.check(&self.files, control)?;
-                install(next.take(), &change.target.path, change.before.is_some())?;
+                if let Err(error) =
+                    install(next.take(), &change.target.path, change.before.is_some())
+                {
+                    if change.before.is_none()
+                        && link_metadata(&change.target.path).ok().flatten().is_some()
+                    {
+                        dirty_install = true;
+                    }
+                    return Err(error);
+                }
                 backup.keep();
                 installed += 1;
             }
@@ -488,7 +428,7 @@ impl DiskWrite {
             publish_head()
         })();
         if let Err(error) = &mut result {
-            let mut failed = false;
+            let mut failed = dirty_install;
             for (change, _, backup) in staged[..installed].iter_mut().rev() {
                 if let Err(restore) = self
                     .root

@@ -50,7 +50,7 @@ impl RigidBodyDef {
 }
 
 /// An affine coupling between two joint coordinates.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "MimicFields")]
 pub struct JointMimicDef {
     /// The name of the leader joint.
@@ -58,10 +58,31 @@ pub struct JointMimicDef {
     /// Scale applied to the leader coordinate. Defaults to one.
     pub multiplier: f64,
     /// Follower coordinate at leader coordinate zero, in degrees or meters.
-    #[serde(skip_serializing_if = "is_default")]
     pub offset: f64,
-    #[serde(skip)]
     unit: OffsetUnit,
+}
+
+impl Serialize for JointMimicDef {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let offset_field = if is_default(&self.offset) {
+            None
+        } else {
+            match self.unit {
+                OffsetUnit::Implicit => Some("offset"),
+                OffsetUnit::Degrees => Some("offset_deg"),
+                OffsetUnit::Meters => Some("offset_m"),
+            }
+        };
+        let mut state = serializer
+            .serialize_struct("JointMimicDef", 2 + usize::from(offset_field.is_some()))?;
+        state.serialize_field("joint", &self.joint)?;
+        state.serialize_field("multiplier", &self.multiplier)?;
+        if let Some(field) = offset_field {
+            state.serialize_field(field, &self.offset)?;
+        }
+        state.end()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -317,10 +338,6 @@ impl JointAuthoringDef {
             normalize_numbers([&mut mimic.multiplier, &mut mimic.offset])?;
         }
         self.lower()?;
-        // Canonical JSON uses the joint's implicit unit after validation.
-        if let Some(mimic) = &mut self.mimic {
-            mimic.unit = OffsetUnit::Implicit;
-        }
         if let Some(actuator) = &mut self.actuator {
             actuator.normalize()?;
         }
@@ -520,3 +537,33 @@ macro_rules! kind_tokens {
 kind_tokens!(rigid_kind, RigidBodyKind, Dynamic => "dynamic", Kinematic => "kinematic", Static => "static");
 kind_tokens!(joint_kind, KinematicJointKind, Fixed => "fixed", Revolute => "revolute", Continuous => "continuous", Prismatic => "prismatic");
 kind_tokens!(actuator_mode, JointActuatorMode, Passive => "passive", Position => "position", Velocity => "velocity", Torque => "torque");
+
+#[cfg(test)]
+mod mimic_unit_tests {
+    use super::*;
+
+    #[test]
+    fn mimic_serde_roundtrip_and_normalize_preserve_explicit_unit_validation() {
+        let prismatic_with_deg = serde_json::json!({
+            "name": "slide",
+            "kind": "prismatic",
+            "axis": [1.0, 0.0, 0.0],
+            "mimic": { "joint": "leader", "multiplier": 1.0, "offset_deg": 15.0 }
+        });
+        let joint: JointAuthoringDef = serde_json::from_value(prismatic_with_deg).unwrap();
+        let roundtripped: JointAuthoringDef =
+            serde_json::from_str(&serde_json::to_string(&joint).unwrap()).unwrap();
+        assert!(roundtripped.validate_settings().is_err());
+
+        let revolute_with_deg = serde_json::json!({
+            "name": "hinge",
+            "kind": "revolute",
+            "axis": [0.0, 1.0, 0.0],
+            "mimic": { "joint": "leader", "multiplier": 1.0, "offset_deg": 15.0 }
+        });
+        let mut valid_joint: JointAuthoringDef = serde_json::from_value(revolute_with_deg).unwrap();
+        valid_joint.normalize().unwrap();
+        valid_joint.kind = KinematicJointKind::Prismatic;
+        assert!(valid_joint.validate_settings().is_err());
+    }
+}

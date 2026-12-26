@@ -72,7 +72,7 @@ fn seed_legacy_strict_revision(
         recipe_rev: head.public.recipe_rev.clone(),
         input_protection: None,
         workspace: None,
-        binding_entry: None,
+        binding_intent: None,
         action: CommitAction::Edit,
         artifacts: Vec::new(),
         build_key: None,

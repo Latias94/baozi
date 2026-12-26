@@ -37,7 +37,9 @@ pub(super) struct PublishJournal {
 #[serde(deny_unknown_fields)]
 struct FileRecord {
     relative_path: String,
-    // A sibling basename, never an independently resolved path.
+    // Sibling basenames, never independently resolved paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged_path: Option<String>,
     backup_path: Option<String>,
     expected_before_sha256: Option<String>,
     expected_after_sha256: Option<String>,
@@ -57,20 +59,23 @@ impl PublishJournal {
     pub(super) fn push(
         &mut self,
         relative_path: String,
+        staged: Option<&TempFile>,
         backup: Option<&TempFile>,
         before: Option<&[u8]>,
         after: Option<&[u8]>,
     ) {
+        let basename = |file: &TempFile| {
+            file.path()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
         self.files.push(FileRecord {
             relative_path,
-            backup_path: backup.map(|file| {
-                file.path()
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_owned()
-            }),
+            staged_path: staged.map(basename),
+            backup_path: backup.map(basename),
             expected_before_sha256: before.map(sha256_hex),
             expected_after_sha256: after.map(sha256_hex),
             // All after images are already original or current RecipeSource objects.
@@ -133,14 +138,23 @@ pub(crate) fn reconcile(
         .ok_or_else(|| corrupt("invalid publication root"))?;
     let files = FsModuleResolver::new(root);
     let grant = NativeRoot::new(root)?;
-    let mut backups = Vec::new();
+    let mut cleanup_files = Vec::new();
     let mut failure = None;
     for record in &journal.files {
         control.check()?;
         let path = root.join(&record.relative_path);
-        let backup = record.backup(&path)?;
+        let backup = record.temp_sibling(&path, record.backup_path.as_deref())?;
+        let staged = record.temp_sibling(&path, record.staged_path.as_deref())?;
         let result = record
-            .apply(maint, &grant, &files, forward, backup.as_deref(), control)
+            .apply(
+                maint,
+                &grant,
+                &files,
+                forward,
+                backup.as_deref(),
+                staged.as_deref(),
+                control,
+            )
             .map_err(|mut error| {
                 error
                     .message
@@ -157,7 +171,10 @@ pub(crate) fn reconcile(
             failure.get_or_insert(error);
         }
         if let Some(backup) = backup {
-            backups.push(backup);
+            cleanup_files.push(backup);
+        }
+        if let Some(staged) = staged {
+            cleanup_files.push(staged);
         }
     }
     if let Some(error) = failure {
@@ -166,15 +183,19 @@ pub(crate) fn reconcile(
     // Confirm the visible HEAD even if its original directory sync failed.
     sync_dir(store)?;
     finish(store)?;
-    for path in backups {
+    for path in cleanup_files {
         let _ = fs::remove_file(path);
     }
     Ok(())
 }
 
 impl FileRecord {
-    fn backup(&self, path: &Path) -> Result<Option<PathBuf>, SessionError> {
-        let Some(name) = &self.backup_path else {
+    fn temp_sibling(
+        &self,
+        path: &Path,
+        name: Option<&str>,
+    ) -> Result<Option<PathBuf>, SessionError> {
+        let Some(name) = name else {
             return Ok(None);
         };
         let mut parts = name.split('.');
@@ -190,6 +211,7 @@ impl FileRecord {
         Ok(Some(path.with_file_name(name)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         &self,
         maint: &Maintenance<'_>,
@@ -197,6 +219,7 @@ impl FileRecord {
         files: &FsModuleResolver,
         forward: bool,
         backup: Option<&Path>,
+        staged: Option<&Path>,
         control: &SessionControl,
     ) -> Result<(), SessionError> {
         let target = Target::canonical(files, &self.relative_path)?;
@@ -224,7 +247,42 @@ impl FileRecord {
             return sync_dir(parent);
         }
         if &current != other {
-            return Err(disk_changed());
+            // A non-atomic hard-link fallback copy creating a new file can be interrupted
+            // mid-copy before its staged sibling is cleaned up. Accept a verified prefix of
+            // the staged after image so recovery can complete cleanly in either direction.
+            let interrupted_copy = self.expected_before_sha256.is_none()
+                && current.is_some()
+                && staged.is_some_and(|staged_file| {
+                    let Some(expected_after) = self.expected_after_sha256.as_deref() else {
+                        return false;
+                    };
+                    let Some(after_id) = self.after_object.as_deref() else {
+                        return false;
+                    };
+                    let Ok(Some(meta)) = grant.metadata(staged_file) else {
+                        return false;
+                    };
+                    if !meta.is_file() || meta.len() > self.max_len as u64 {
+                        return false;
+                    }
+                    let Ok(staged_bytes) = read_bytes(staged_file, self.max_len, control) else {
+                        return false;
+                    };
+                    if sha256_hex(&staged_bytes) != expected_after {
+                        return false;
+                    }
+                    let Ok(after_obj) = maint.get_object(ObjectKind::RecipeSource, after_id) else {
+                        return false;
+                    };
+                    if after_obj.as_ref() != staged_bytes.as_slice() {
+                        return false;
+                    }
+                    read_bytes(path, self.max_len, control)
+                        .is_ok_and(|partial| after_obj.as_ref().starts_with(&partial))
+                });
+            if !interrupted_copy {
+                return Err(disk_changed());
+            }
         }
         let next = if let Some(expected) = wanted {
             let (bytes, permissions) = if forward {

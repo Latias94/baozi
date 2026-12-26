@@ -113,7 +113,27 @@ impl Work {
                         .and_then(serde_json::Value::as_array_mut)
                         && content.len() > 1
                     {
+                        let stripped = content.len() - 1;
                         content.truncate(1);
+                        if let Some(text_val) = content[0].get_mut("text")
+                            && let Some(raw) = text_val.as_str()
+                            && let Ok(mut meta) = serde_json::from_str::<serde_json::Value>(raw)
+                            && meta.is_object()
+                        {
+                            let prev_omitted = meta
+                                .get("inline_images")
+                                .and_then(|v| v.get("omitted"))
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0);
+                            meta["inline_images"] = serde_json::json!({
+                                "truncated": true,
+                                "attached": 0,
+                                "omitted": prev_omitted.saturating_add(stripped as u64),
+                            });
+                            if let Ok(updated) = serde_json::to_string(&meta) {
+                                *text_val = serde_json::Value::String(updated);
+                            }
+                        }
                         continue;
                     }
                     if let Some(head) = committed_head.take()

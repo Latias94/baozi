@@ -112,6 +112,5 @@ pub(crate) fn read(
 }
 
 pub(crate) fn has_root(header: &[u8], name: &str) -> bool {
-    baozi_import::util::xml::probe_root_element(header)
-        .is_some_and(|root| !root.prefixed && root.local_name == name)
+    baozi_import::util::xml::probe_unprefixed_root_name(header).as_deref() == Some(name)
 }
