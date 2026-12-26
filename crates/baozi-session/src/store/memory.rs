@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use baozi_core::SharedBytes;
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ use crate::{SessionArtifactRef, SessionControl, SessionError, SessionHead};
 use super::pins::{Pin, updated_pins};
 use super::{
     GcReport, MaintLock, ObjectKind, ReadLength, Store, check_instance_id, controlled_object_id,
-    hex, memory_lock_error, object_corrupted, try_memory_lock, wait_for_lock,
+    hex, object_corrupted, try_memory_lock, wait_for_lock,
 };
 
 /// In-memory session storage that can be shared across handles and used on WebAssembly.
@@ -89,6 +89,18 @@ impl MemoryStore {
         })
     }
 
+    fn read(&self, control: &SessionControl) -> Result<RwLockReadGuard<'_, Data>, SessionError> {
+        wait_for_lock("memory data", control, || {
+            try_memory_lock(self.0.data.try_read())
+        })
+    }
+
+    fn write(&self, control: &SessionControl) -> Result<RwLockWriteGuard<'_, Data>, SessionError> {
+        wait_for_lock("memory data", control, || {
+            try_memory_lock(self.0.data.try_write())
+        })
+    }
+
     pub(super) fn put_object(
         &self,
         kind: ObjectKind,
@@ -96,13 +108,18 @@ impl MemoryStore {
         bytes: &[u8],
         control: &SessionControl,
     ) -> Result<(), SessionError> {
-        let existing = {
-            let mut data = self.0.data.write().map_err(|_| memory_lock_error())?;
-            if let Some(existing) = data.objects.get(id) {
-                existing.clone()
-            } else {
-                data.objects.insert(id.to_owned(), bytes.into());
-                return Ok(());
+        let existing = self.read(control)?.objects.get(id).cloned();
+        let existing = if let Some(existing) = existing {
+            existing
+        } else {
+            let payload: SharedBytes = bytes.into();
+            let mut data = self.write(control)?;
+            match data.objects.entry(id.to_owned()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(payload);
+                    return Ok(());
+                }
             }
         };
         if existing.len() != bytes.len() || controlled_object_id(kind, &existing, control)? != id {
@@ -119,10 +136,7 @@ impl MemoryStore {
         control: &SessionControl,
     ) -> Result<SharedBytes, SessionError> {
         let bytes = self
-            .0
-            .data
-            .read()
-            .map_err(|_| memory_lock_error())?
+            .read(control)?
             .objects
             .get(id)
             .cloned()
@@ -139,7 +153,7 @@ impl MemoryStore {
         instance_id: &str,
         control: &SessionControl,
     ) -> Result<Vec<SessionArtifactRef>, SessionError> {
-        let data = self.0.data.read().map_err(|_| memory_lock_error())?;
+        let data = self.read(control)?;
         let mut pins = Vec::new();
         for pin in &data.pins {
             control.check()?;
@@ -155,9 +169,12 @@ impl MemoryStore {
         instance_id: &str,
         artifacts: &[SessionArtifactRef],
         limit: usize,
+        control: &SessionControl,
     ) -> Result<(), SessionError> {
-        let mut data = self.0.data.write().map_err(|_| memory_lock_error())?;
-        data.pins = updated_pins(&data.pins, instance_id, artifacts, limit)?;
+        let mut data = self.write(control)?;
+        let pins = updated_pins(&data.pins, instance_id, artifacts, limit)?;
+        control.check()?;
+        data.pins = pins;
         Ok(())
     }
 
@@ -168,7 +185,7 @@ impl MemoryStore {
         clear_pins: bool,
         control: &SessionControl,
     ) -> Result<GcReport, SessionError> {
-        let mut data = self.0.data.write().map_err(|_| memory_lock_error())?;
+        let mut data = self.write(control)?;
         let Data { objects, pins } = &mut *data;
         let pin_count = pins.len();
         let mut active = Vec::new();
@@ -214,4 +231,29 @@ pub(super) fn new_instance_id() -> String {
     hash.update(b"baozi-session-memory-instance-v1\0");
     hash.update(sequence.to_le_bytes());
     hex(&hash.finalize())
+}
+
+#[test]
+fn contended_data_respects_timeout_and_cancelled_pins() {
+    use crate::SessionErrorKind;
+    let store = MemoryStore::new();
+    let control = SessionControl {
+        lock_timeout: std::time::Duration::ZERO,
+        ..Default::default()
+    };
+    let held = store.write(&control).unwrap();
+    assert_eq!(
+        store.pins("", &control).unwrap_err().kind,
+        SessionErrorKind::LockTimeout
+    );
+    assert_eq!(
+        store.pin("", &[], 1, &control).unwrap_err().kind,
+        SessionErrorKind::LockTimeout
+    );
+    drop(held);
+    control.cancellation.cancel();
+    assert_eq!(
+        store.pin("", &[], 1, &control).unwrap_err().kind,
+        SessionErrorKind::Cancelled
+    );
 }

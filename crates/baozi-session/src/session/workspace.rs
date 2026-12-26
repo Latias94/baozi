@@ -9,9 +9,10 @@ use crate::{
 
 impl Session {
     /// Runs a session request against a host-authorized canonical BZI entry and its directory.
-    /// Writable sessions absorb disk edits before serving the request. Status and summary also
+    /// Writable sessions replay committed mutations before synchronizing disk edits. Status and summary also
     /// report invalid sources in read-only sessions. Edits publish verified source snapshots
-    /// to disk with the new head. History navigation restores the selected committed sources.
+    /// to disk with the new head. History navigation can repair broken sources and rejects
+    /// valid uncommitted changes with `HeadConflict`.
     /// The host must keep the authorized directory and its ancestors stable during publication.
     pub fn execute_workspace(
         &self,
@@ -51,6 +52,12 @@ impl Session {
             ) => return self.mutate(request, None, control, false, Some(entry)),
             request => request,
         };
+        // A retry must not turn a subsequent editor save into a new external_sync.
+        if request.mutation().is_some()
+            && let Some(receipt) = self.replay_workspace(&request, entry, control)?
+        {
+            return Ok(receipt);
+        }
         let rejected = self.refresh_disk_recipe(entry, control)?;
         match &request {
             SessionRequest::History(_) => self.execute(request, control),
@@ -82,7 +89,7 @@ impl Session {
             // Observe under the same lock that publishes a tree, so a reader cannot see
             // an intermediate mix of old and new modules during a session write.
             let maint = self.store.maint(false, control)?;
-            let guard = maint.commit(false, control)?;
+            let guard = maint.workspace_commit(control)?;
             let head = guard.read_head()?;
             let observation = DiskRecipeSnapshot::observe(
                 entry,

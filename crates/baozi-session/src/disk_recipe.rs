@@ -11,7 +11,8 @@ mod native;
 mod tree;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) use native::{
-    Capture, DiskWrite, SourceBatch, TreeBase, disk_changed, entry_name, relative_path, workspace,
+    Capture, DiskWrite, SourceBatch, TreeBase, disk_changed, entry_name, pending, reconcile,
+    relative_path, workspace,
 };
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use native::{DiskRecipeObservation, DiskRecipeSnapshot};

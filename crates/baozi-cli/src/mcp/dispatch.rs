@@ -82,18 +82,46 @@ pub(super) fn execute(
     }
 }
 
+#[derive(Deserialize)]
+struct Call<'a> {
+    name: String,
+    #[serde(default, borrow, deserialize_with = "present")]
+    arguments: Option<&'a RawValue>,
+}
+
+// Extract only the key for admission. The normal parser still validates the complete
+// arguments, preserving the original JSON lexemes for the intent digest.
+pub(super) fn mutation_id(params: Option<&RawValue>) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Key {
+        request_id: String,
+    }
+    let call: Call<'_> = serde_json::from_str(params?.get()).ok()?;
+    if !matches!(call.name.as_str(), "edit" | "history") {
+        return None;
+    }
+    let key: Key = serde_json::from_str(call.arguments?.get()).ok()?;
+    Some(key.request_id)
+}
+
+pub(super) fn compact_receipt(
+    request_id: &str,
+    head: &baozi::session::SessionHead,
+    failed: bool,
+) -> Body {
+    tool_result(
+        &json!({"committed":true,"request_id":request_id,"head":head,"truncated":true}),
+        failed,
+        InlineImages::default(),
+    )
+}
+
 fn call(
     params: Option<&RawValue>,
     session: &Session,
     control: &SessionControl,
     roots: &AuthorizedRoots,
 ) -> Body {
-    #[derive(Deserialize)]
-    struct Call<'a> {
-        name: String,
-        #[serde(default, borrow, deserialize_with = "present")]
-        arguments: Option<&'a RawValue>,
-    }
     let Some(params) = params
         .map(RawValue::get)
         .filter(|params| params.starts_with('{'))
@@ -142,7 +170,13 @@ fn call(
             } else {
                 InlineImages::default()
             };
-            tool_result(&receipt, failed, images)
+            let mut body = tool_result(&receipt, failed, images);
+            if receipt.committed
+                && let Body::Result { committed_head, .. } = &mut body
+            {
+                *committed_head = Some(Box::new(receipt.head));
+            }
+            body
         }
         Err(error) => {
             let mut report_control = SessionControl::default();
@@ -309,14 +343,20 @@ fn action_requirements(schema: &Value, common: &[&str]) -> Vec<Value> {
                 .filter_map(Value::as_str)
                 .filter(|field| *field != "action" && !common.contains(field))
                 .collect();
-            if required.is_empty() {
+            if required.is_empty() && branch.get("not").is_none() {
                 return None;
             }
             let mut condition = json!({"properties": {"action": {"const": action}}});
             if !common.contains(&"action") {
                 condition["required"] = json!(["action"]);
             }
-            let mut consequent = json!({"required": required});
+            let mut consequent = json!({});
+            if !required.is_empty() {
+                consequent["required"] = json!(required);
+            }
+            if let Some(exclusion) = branch.get("not") {
+                consequent["not"] = exclusion.clone();
+            }
             // A required field may also narrow a merged optional property (e.g. a
             // materialization action requires an object, not null).
             for field in required {

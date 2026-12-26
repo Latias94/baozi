@@ -48,7 +48,7 @@ pub(crate) fn checked_directory(
             Component::Normal(name) => {
                 directory.push(name);
                 match fs::symlink_metadata(&directory) {
-                    Ok(metadata) if metadata.is_dir() && !is_redirect(&metadata) => {}
+                    Ok(metadata) if metadata.is_dir() && !is_reparse_redirect(&metadata) => {}
                     Ok(_) => {
                         return Err(excluded(
                             &directory,
@@ -67,7 +67,7 @@ pub(crate) fn checked_directory(
     Ok(directory)
 }
 
-fn is_redirect(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_redirect(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

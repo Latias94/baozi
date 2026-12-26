@@ -51,7 +51,7 @@ impl From<RenderShading> for ShadingStyle {
 
 /// Read-only rendering options for a committed session revision.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RenderQuery {
     /// Revision to render. Defaults to the current head.
@@ -86,6 +86,30 @@ pub struct RenderQuery {
     pub no_overlay: bool,
 }
 
+// Keep the typed shorthand out of the query wire format, including nested requests.
+impl Serialize for RenderQuery {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if matches!(self.mode, Some(RenderMode::ShadedWith(_))) {
+            let (mode, shading) = self
+                .resolve_render_style()
+                .map_err(serde::ser::Error::custom)?;
+            let canonical = Self {
+                mode: Some(mode),
+                shading: Some(shading),
+                ..self.clone()
+            };
+            return Self::serialize(&canonical, serializer);
+        }
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RenderQuery {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer)
+    }
+}
+
 impl RenderQuery {
     pub(crate) fn pose_request(&self) -> Result<PoseRequest, SessionError> {
         use baozi_eval::ClipSelector as EvalClip;
@@ -116,12 +140,19 @@ impl RenderQuery {
         Ok(PoseRequest::AtTime { time_seconds, clip })
     }
 
-    pub(crate) fn mode(&self) -> RenderMode {
-        self.mode.unwrap_or(if self.shading.is_some() {
-            RenderMode::Shaded
-        } else {
-            RenderMode::Clay
-        })
+    pub(crate) fn resolve_render_style(&self) -> Result<(RenderMode, RenderShading), SessionError> {
+        let (mode, embedded) = self
+            .mode
+            .unwrap_or(if self.shading.is_some() {
+                RenderMode::Shaded
+            } else {
+                RenderMode::Clay
+            })
+            .split_style();
+        if embedded.zip(self.shading).is_some_and(|(a, b)| a != b) {
+            return Err(invalid("conflicting render mode and shading"));
+        }
+        Ok((mode, embedded.or(self.shading).unwrap_or_default()))
     }
 
     pub(crate) fn preview_options(
@@ -148,8 +179,9 @@ impl RenderQuery {
             config.width = size;
             config.height = size;
         }
-        config.mode = self.mode().into();
-        config.shading_style = self.shading.unwrap_or_default().into();
+        let (mode, shading) = self.resolve_render_style()?;
+        config.mode = mode.into();
+        config.shading_style = shading.into();
         config.show_vlm_hud = self.vlm_hud;
         config.ssao = self.ssao;
         config.show_grid &= !self.no_grid;

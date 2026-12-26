@@ -296,8 +296,50 @@ impl TempFile {
         Ok(())
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn keep(mut self) {
+        self.pending = false;
+    }
+
     pub(crate) fn link_new(self, destination: &Path) -> Result<(), SessionError> {
-        fs::hard_link(&self.path, destination).map_err(|error| io_error(destination, error))
+        self.install_new(destination, fs::hard_link(&self.path, destination))
+    }
+
+    fn install_new(&self, destination: &Path, link: io::Result<()>) -> Result<(), SessionError> {
+        match link {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(err) => return Err(io_error(destination, err)),
+        }
+        let mut input = open_file(&self.path, false)?;
+        let mut output = File::create_new(destination).map_err(|err| io_error(destination, err))?;
+        let result = (|| {
+            io::copy(&mut input, &mut output)?;
+            output.set_permissions(input.metadata()?.permissions())?;
+            output.sync_all()
+        })();
+        if let Err(err) = result {
+            let mut error = io_error(destination, err);
+            if fs::symlink_metadata(destination).is_ok_and(|metadata| {
+                output.metadata().is_ok_and(|opened| {
+                    crate::materialize::paths::same_identity(&metadata, &opened)
+                })
+            }) && let Err(cleanup) = fs::remove_file(destination)
+            {
+                error
+                    .message
+                    .push_str(&format!("; removing incomplete copy failed: {cleanup}"));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) fn remove(mut self) -> Result<(), SessionError> {
@@ -312,5 +354,21 @@ impl Drop for TempFile {
         if self.pending {
             let _ = fs::remove_file(&self.path);
         }
+    }
+}
+
+#[test]
+fn unsupported_hard_links_copy_without_clobbering() {
+    for kind in [io::ErrorKind::Unsupported, io::ErrorKind::PermissionDenied] {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("created.bzi");
+        let (temp, mut file) = TempFile::workspace(dir.path(), "module").unwrap();
+        file.write_all(b"new").unwrap();
+        drop(file);
+        temp.install_new(&dest, Err(kind.into())).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        fs::write(&dest, b"external").unwrap();
+        assert!(temp.install_new(&dest, Err(kind.into())).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"external");
     }
 }

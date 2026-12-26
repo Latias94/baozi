@@ -392,3 +392,44 @@ fn bzi_normalization_preserves_raw_json_recipes_in_the_same_batch() {
             .unwrap()
     );
 }
+
+#[test]
+fn resolved_non_capture_binding_is_checked_on_replay() {
+    let session = Session::new(MemoryStore::new());
+    let control = SessionControl::default();
+    assert!(
+        session
+            .execute_json(M5_REQUEST, &control)
+            .unwrap()
+            .committed
+    );
+    let apply = |name: &str| {
+        let binding = DiskRecipeBinding {
+            entry: name.into(),
+            fingerprint: String::new(),
+            params: vec![],
+            module_paths: vec![],
+            written_paths: vec![],
+        };
+        session.execute_edit_with_baseline_plan(
+            EditRequest::new("bound", ExpectedHead::ForceLatest, vec![]),
+            &control,
+            false,
+            |_| {
+                Ok(BaselineEditPlan::new(
+                    vec![EditOp::SetName {
+                        name: Some("model".into()),
+                    }],
+                    None,
+                )
+                .with_disk_recipe(Some(binding.clone())))
+            },
+        )
+    };
+    assert!(apply("a.bzi").unwrap().committed);
+    assert!(apply("a.bzi").unwrap().replayed);
+    assert_eq!(
+        apply("b.bzi").unwrap_err().kind,
+        SessionErrorKind::IdempotencyConflict
+    );
+}

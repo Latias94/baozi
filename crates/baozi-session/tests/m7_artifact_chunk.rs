@@ -76,6 +76,15 @@ fn read_artifact_chunk_matches_query_read_artifact_and_enforces_bounds() {
     let artifact = &checkout.artifacts[0];
     assert_eq!(artifact.role, ArtifactRole::Recipe);
 
+    let reader = session
+        .open_artifact_reader(&artifact.artifact_id, &artifact.store_instance_id, &control)
+        .unwrap();
+    for (offset, limit) in [(artifact.byte_len + 1, 1), (0, 0), (0, 4 * 1024 * 1024 + 1)] {
+        assert_eq!(
+            reader.read_chunk(offset, Some(limit)).unwrap_err().kind,
+            SessionErrorKind::InvalidRequest
+        );
+    }
     let mut assembled = Vec::new();
     let mut offset = 0u64;
     loop {
@@ -88,6 +97,7 @@ fn read_artifact_chunk_matches_query_read_artifact_and_enforces_bounds() {
                 &control,
             )
             .unwrap();
+        assert_eq!(reader.read_chunk(offset, Some(64)).unwrap(), chunk);
         assert_eq!(chunk.filename, "bracket.bzi");
         assert_eq!(chunk.role, ArtifactRole::Recipe);
         assert_eq!(chunk.offset, offset);
@@ -246,6 +256,14 @@ fn read_artifact_chunk_matches_query_read_artifact_and_enforces_bounds() {
             .unwrap_err()
             .kind,
         SessionErrorKind::NotFound
+    );
+    session.recover(true, &control).unwrap();
+    assert_eq!(reader.read_chunk(0, None).unwrap().bytes, assembled);
+    assert!(reader.read_chunk(artifact.byte_len, None).unwrap().eof);
+    assert!(
+        session
+            .open_artifact_reader(&artifact.artifact_id, &artifact.store_instance_id, &control)
+            .is_err()
     );
 }
 

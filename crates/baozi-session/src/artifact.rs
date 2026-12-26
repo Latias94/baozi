@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use baozi_core::SharedBytes;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{corrupt, invalid};
@@ -171,11 +172,7 @@ pub(crate) fn chunk_raw(
     offset: u64,
     limit: usize,
 ) -> Result<ArtifactChunkBytes, SessionError> {
-    if limit == 0 || limit > MAX_CHUNK_BYTES || offset > artifact.byte_len {
-        return Err(invalid(
-            "artifact offset or chunk limit is outside its valid range",
-        ));
-    }
+    validate_chunk(offset, limit, artifact.byte_len)?;
     let bytes = store.artifact_chunk(
         &artifact.object_id,
         artifact.byte_len,
@@ -241,31 +238,45 @@ pub(crate) fn chunk(
         total_bytes: raw.total_bytes,
         eof: raw.eof,
         sha256: raw.sha256,
-        data_base64: base64(&raw.bytes),
+        data_base64: STANDARD.encode(&raw.bytes),
     })
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0];
-        let b = chunk.get(1).copied().unwrap_or_default();
-        let c = chunk.get(2).copied().unwrap_or_default();
-        encoded.push(char::from(TABLE[usize::from(a >> 2)]));
-        encoded.push(char::from(TABLE[usize::from((a & 3) << 4 | b >> 4)]));
-        encoded.push(if chunk.len() > 1 {
-            char::from(TABLE[usize::from((b & 15) << 2 | c >> 6)])
-        } else {
-            '='
-        });
-        encoded.push(if chunk.len() > 2 {
-            char::from(TABLE[usize::from(c & 63)])
-        } else {
-            '='
-        });
+fn validate_chunk(offset: u64, limit: usize, total: u64) -> Result<(), SessionError> {
+    if limit == 0 || limit > MAX_CHUNK_BYTES || offset > total {
+        return Err(invalid(
+            "artifact offset or chunk limit is outside its valid range",
+        ));
     }
-    encoded
+    Ok(())
+}
+
+/// An immutable artifact snapshot verified at open time. It holds no store locks and
+/// remains readable after pin eviction, garbage collection or generation rotation.
+pub struct ArtifactReader(pub(crate) ArtifactChunkBytes);
+
+impl ArtifactReader {
+    /// Reads a bounded slice with the same offset and size rules as [`crate::Session::read_artifact_chunk`].
+    pub fn read_chunk(
+        &self,
+        offset: u64,
+        max_bytes: Option<usize>,
+    ) -> Result<ArtifactChunkBytes, SessionError> {
+        let limit = max_bytes.unwrap_or_else(default_chunk_limit);
+        let snapshot = &self.0;
+        validate_chunk(offset, limit, snapshot.total_bytes)?;
+        let start = offset as usize;
+        let end = start.saturating_add(limit).min(snapshot.bytes.len());
+        Ok(ArtifactChunkBytes {
+            filename: snapshot.filename.clone(),
+            role: snapshot.role,
+            offset,
+            total_bytes: snapshot.total_bytes,
+            eof: end == snapshot.bytes.len(),
+            sha256: snapshot.sha256.clone(),
+            bytes: snapshot.bytes[start..end].to_vec(),
+        })
+    }
 }
 
 pub(crate) fn check_filename(name: &str) -> Result<(), SessionError> {

@@ -61,6 +61,34 @@ struct Delivery {
 }
 
 impl Session {
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(super) fn replay_workspace(
+        &self,
+        request: &SessionRequest,
+        entry: &Path,
+        control: &SessionControl,
+    ) -> Result<Option<SessionReceipt>, SessionError> {
+        let (id, _) = request.mutation().expect("workspace mutation");
+        if let SessionRequest::Edit(edit) = request {
+            validate_render_outputs(&edit.outputs.renders, edit.outputs.visual_diff.as_ref())?;
+        }
+        check_request_id(id)?;
+        let maint = self.store.maint(false, control)?;
+        let head = maint.commit(false, control)?.read_head()?;
+        let index = ReceiptIndex::load(&maint, &head)?;
+        if !index.entries.contains_key(id) {
+            return Ok(None);
+        }
+        replay_direct(
+            &maint,
+            &head,
+            &index,
+            id,
+            &self.intent_digest(request)?,
+            matches!(request, SessionRequest::Edit(_)).then_some(entry),
+        )
+    }
+
     pub(super) fn mutate(
         &self,
         mut request: SessionRequest,
@@ -87,7 +115,14 @@ impl Session {
         let baseline = maint.commit(false, control)?.read_head()?;
         let index = ReceiptIndex::load(&maint, &baseline)?;
         if let Some(digest) = &digest
-            && let Some(receipt) = index.replay(&maint, &baseline.public, request_id, digest)?
+            && let Some(receipt) = replay_direct(
+                &maint,
+                &baseline,
+                &index,
+                request_id,
+                digest,
+                authorized_entry,
+            )?
         {
             return Ok(receipt);
         }
@@ -177,12 +212,14 @@ impl Session {
                     CommitAction::Undo | CommitAction::Rollback
                 )
             {
+                let guard = maint.workspace_commit(control)?;
                 let publication = workspace::restore_workspace(
                     &evaluation,
                     entry,
                     previous.as_ref(),
                     &candidate,
                 )?;
+                drop(guard);
                 candidate.workspace = Some(match candidate.workspace.take() {
                     Some(saved) if saved.binding == publication.tree.binding => saved,
                     _ => publication.tree.save(&maint)?,
@@ -191,6 +228,12 @@ impl Session {
             }
             candidate
         };
+        let binding_entry = annotations
+            .disk_recipe
+            .as_ref()
+            .and_then(Option::as_ref)
+            .filter(|_| candidate.workspace.is_none())
+            .map(|binding| binding.entry.clone());
         let disk_recipe = annotations
             .disk_recipe
             .unwrap_or_else(|| baseline.disk_recipe.clone());
@@ -222,6 +265,7 @@ impl Session {
             recipe_rev: candidate.recipe_rev,
             input_protection: candidate.input_protection,
             workspace: candidate.workspace,
+            binding_entry,
             action: candidate.action,
             artifacts: receipt.artifacts.clone(),
             build_key: receipt.build_key.clone(),
@@ -248,7 +292,14 @@ impl Session {
                 drop(guard);
                 return self.replay_resolved(&maint, &current, &index, request, resolve);
             }
-            if let Some(receipt) = index.replay(&maint, &current.public, request_id, &digest)? {
+            if let Some(receipt) = replay_direct(
+                &maint,
+                &current,
+                &index,
+                request_id,
+                &digest,
+                authorized_entry,
+            )? {
                 return Ok(receipt);
             }
             if current != baseline {
@@ -270,7 +321,13 @@ impl Session {
             let publish_head = || guard.write_head(&next);
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             let publish_head = || match candidate.disk_write {
-                Some(write) => write.publish(control, publish_head),
+                Some(write) => write.publish(
+                    self.store.root(),
+                    &current.public,
+                    &next.public,
+                    control,
+                    publish_head,
+                ),
                 None => publish_head(),
             };
             receipt.durability_warning = publish_head()?;
@@ -344,6 +401,15 @@ impl Session {
                 _ => error,
             },
         )?;
+        if let Some(binding) = &annotations.disk_recipe {
+            check_binding(
+                store,
+                head,
+                index,
+                request.mutation().unwrap().0,
+                binding.as_ref().map(|binding| binding.entry.as_path()),
+            )?;
+        }
         let digest = self.intent_digest(&request);
         if digest
             .as_ref()
@@ -401,7 +467,7 @@ impl Session {
             if let Some(workspace) = workspace {
                 // Capture source bytes and the disk write plan under the same lock used to
                 // publish them. Release it before compiling and let the final CAS arbitrate.
-                let guard = eval.store.commit(false, eval.control)?;
+                let guard = eval.store.workspace_commit(eval.control)?;
                 let result = workspace.apply(
                     eval,
                     request,
@@ -721,6 +787,41 @@ fn prior_head(
         recipe_rev,
         head_commit: commit.parent_commit,
     })
+}
+
+fn replay_direct(
+    store: &Maintenance<'_>,
+    head: &HeadManifest,
+    index: &ReceiptIndex,
+    id: &str,
+    digest: &str,
+    authorized: Option<&Path>,
+) -> Result<Option<SessionReceipt>, SessionError> {
+    if authorized.is_some() && index.entries.contains_key(id) {
+        check_binding(store, head, index, id, authorized)?;
+    }
+    index.replay(store, &head.public, id, digest)
+}
+
+fn check_binding(
+    store: &Maintenance<'_>,
+    head: &HeadManifest,
+    index: &ReceiptIndex,
+    id: &str,
+    requested: Option<&Path>,
+) -> Result<(), SessionError> {
+    let entry = &index.entries[id];
+    let original = load_commit(store, head, &entry.commit_id, entry.commit_seq)?;
+    if original
+        .workspace
+        .as_ref()
+        .map(|tree| tree.binding.entry.as_path())
+        .or(original.binding_entry.as_deref())
+        != requested
+    {
+        return Err(intent_conflict());
+    }
+    Ok(())
 }
 
 fn intent_conflict() -> SessionError {

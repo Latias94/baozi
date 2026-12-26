@@ -75,6 +75,9 @@ pub struct CommitRecord {
     pub(crate) input_protection: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workspace: Option<crate::disk_recipe::SavedWorkspace>,
+    // Explicit binding intent for plans that did not capture a native workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) binding_entry: Option<std::path::PathBuf>,
     /// Operation that created this commit.
     pub action: CommitAction,
     /// Artifacts produced by this commit.

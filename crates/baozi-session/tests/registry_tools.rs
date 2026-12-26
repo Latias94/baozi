@@ -351,6 +351,12 @@ fn invalid_tool_arguments_are_rejected_by_both_schema_and_decoder() {
 
 // Evaluate the JSON Schema vocabulary used by the tool registry without adding a dependency.
 fn accepts(root: &Value, schema: &Value, value: &Value) -> bool {
+    if schema
+        .get("not")
+        .is_some_and(|excluded| accepts(root, excluded, value))
+    {
+        return false;
+    }
     if let Some(reference) = schema["$ref"].as_str() {
         return accepts(
             root,
@@ -445,4 +451,26 @@ fn accepts(root: &Value, schema: &Value, value: &Value) -> bool {
 fn within(schema: &Value, min: &str, max: &str, value: f64) -> bool {
     schema[min].as_f64().is_none_or(|minimum| value >= minimum)
         && schema[max].as_f64().is_none_or(|maximum| value <= maximum)
+}
+
+#[test]
+fn describe_alias_exclusion_matches_parser_even_for_null() {
+    let schema = registry::tools()
+        .into_iter()
+        .find(|tool| tool.name == "query")
+        .unwrap()
+        .schema;
+    for input in [
+        json!({"action":"describe","op":null}),
+        json!({"action":"describe","topic":"box"}),
+        json!({"action":"describe","op":"box","topic":"box"}),
+        json!({"action":"describe","op":null,"topic":null}),
+    ] {
+        let valid = input.get("op").is_none() || input.get("topic").is_none();
+        assert_eq!(accepts(&schema, &schema, &input), valid);
+        assert_eq!(
+            registry::parse_tool("query", &to_raw_value(&input).unwrap()).is_ok(),
+            valid
+        );
+    }
 }

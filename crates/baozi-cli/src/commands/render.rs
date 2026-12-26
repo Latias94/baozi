@@ -515,7 +515,7 @@ pub(super) fn checked_output_path(path: &Path, operation: &str) -> io::Result<Pa
             continue;
         }
         match fs::symlink_metadata(current) {
-            Ok(next) if is_redirect(&next) => {
+            Ok(next) if crate::session_support::is_reparse_redirect(&next) => {
                 return Err(io::Error::other(format!(
                     "symlink or reparse point in {operation} output {}",
                     current.display()
@@ -545,19 +545,6 @@ pub(super) fn checked_output_path(path: &Path, operation: &str) -> io::Result<Pa
         }
     }
     Ok(absolute)
-}
-
-fn is_redirect(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    metadata.is_symlink()
 }
 
 #[cfg(target_os = "macos")]

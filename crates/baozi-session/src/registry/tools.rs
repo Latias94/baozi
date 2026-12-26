@@ -136,11 +136,17 @@ const QUERY_ACTIONS: &[&str] = &[
 ];
 
 fn query() -> Operation {
+    let mut describe = action(
+        "describe",
+        json!({"op": nullable(text()), "topic": nullable(text())}),
+        &[],
+    );
+    describe["not"] = json!({"type":"object", "required":["op","topic"]});
     Operation {
         name: "query",
         description: "Inspect, lint, render, or compare revisions and read schemas or artifact bytes.",
         schema: json!({ "type": "object", "oneOf": [
-            action("describe", json!({"op": nullable(text()), "topic": nullable(text())}), &[]),
+            describe,
             action("summary", json!({"revision": revision()}), &[]),
             action("status", json!({"revision": revision()}), &[]),
             action("inspect", json!({"revision": revision(), "def": nullable(text())}), &[]),
