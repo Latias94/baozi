@@ -20,6 +20,7 @@ struct RawV0RootMaterials<'a> {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawV0MaterialProperty {
+    // Deserialized to validate JSON string type against vrm.material.schema.json.
     #[allow(dead_code)]
     pub(crate) name: Option<String>,
     pub(crate) shader: Option<String>,

@@ -622,6 +622,50 @@ impl VrmLookAtRange {
     }
 }
 
+impl VrmExpressions {
+    /// All 18 standard preset expression names defined by the VRM 1.0 schema.
+    pub const STANDARD_V1_PRESETS: &'static [&'static str] = &[
+        "happy",
+        "angry",
+        "sad",
+        "relaxed",
+        "surprised",
+        "aa",
+        "ih",
+        "ou",
+        "ee",
+        "oh",
+        "blink",
+        "blinkLeft",
+        "blinkRight",
+        "lookUp",
+        "lookDown",
+        "lookLeft",
+        "lookRight",
+        "neutral",
+    ];
+
+    /// Returns a non-colliding custom expression name (`{name}_custom`, `{name}_custom_1`, …)
+    /// that avoids both [`Self::STANDARD_V1_PRESETS`] and any name accepted by `is_taken`.
+    pub fn disambiguate_v1_custom_name(
+        name: &str,
+        mut is_taken: impl FnMut(&str) -> bool,
+    ) -> String {
+        let mut suffix = 0usize;
+        loop {
+            let candidate = if suffix == 0 {
+                format!("{name}_custom")
+            } else {
+                format!("{name}_custom_{suffix}")
+            };
+            if !is_taken(&candidate) && !Self::STANDARD_V1_PRESETS.contains(&candidate.as_str()) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+}
+
 impl VrmMorphTargetBind {
     /// Binds an expression to a target index on the node's mesh.
     pub const fn new(node: NodeId, index: u32, weight: f32) -> Self {

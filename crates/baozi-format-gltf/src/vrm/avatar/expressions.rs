@@ -17,27 +17,6 @@ use super::super::{
 };
 use crate::{integer, schema::item};
 
-const VRM1_PRESET_EXPRESSIONS: &[&str] = &[
-    "happy",
-    "angry",
-    "sad",
-    "relaxed",
-    "surprised",
-    "aa",
-    "ih",
-    "ou",
-    "ee",
-    "oh",
-    "blink",
-    "blinkLeft",
-    "blinkRight",
-    "lookUp",
-    "lookDown",
-    "lookLeft",
-    "lookRight",
-    "neutral",
-];
-
 #[derive(Deserialize)]
 #[serde(rename = "VrmExpressions")]
 pub(super) struct RawExpressions {
@@ -98,25 +77,16 @@ fn convert_group(
     for (name, raw) in entries.into_rows() {
         reader.ctx.check_cancelled()?;
         let entry_meta = take_object(metadata, &name);
-        let target_name = if is_custom && VRM1_PRESET_EXPRESSIONS.contains(&name.as_str()) {
+        let target_name = if is_custom
+            && VrmExpressions::STANDARD_V1_PRESETS.contains(&name.as_str())
+        {
             reader.recover(
                 "vrm.expression_custom_reserved_name",
                 format!("VRMC_vrm expressions.custom must not use reserved preset name {name:?}"),
             )?;
-            let mut suffix = 0usize;
-            loop {
-                let candidate = if suffix == 0 {
-                    format!("{name}_custom")
-                } else {
-                    format!("{name}_custom_{suffix}")
-                };
-                if !expressions.contains_key(&candidate)
-                    && !VRM1_PRESET_EXPRESSIONS.contains(&candidate.as_str())
-                {
-                    break candidate;
-                }
-                suffix += 1;
-            }
+            VrmExpressions::disambiguate_v1_custom_name(&name, |candidate| {
+                expressions.contains_key(candidate)
+            })
         } else {
             name
         };

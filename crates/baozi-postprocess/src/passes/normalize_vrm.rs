@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use baozi_core::{
     AuthoredTransform, Axis, Mat4, MetadataValue, Node, NodeId, Quat, Scene, SceneSpace, Vec3,
-    vrm::{VrmHumanoid, VrmMeta, VrmSpecVersion, VrmSpringJoint, VrmV1ProfileIssue},
+    vrm::{
+        VrmExpressions, VrmHumanoid, VrmMeta, VrmSpecVersion, VrmSpringJoint, VrmV1ProfileIssue,
+    },
 };
 
 use super::space::ConvertSpace;
@@ -10,26 +12,6 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 const NAME: &str = "normalize_vrm";
 const VRM0_TAIL_LENGTH_METERS: f32 = 0.07;
-const VRM1_PRESET_EXPRESSIONS: &[&str] = &[
-    "happy",
-    "angry",
-    "sad",
-    "relaxed",
-    "surprised",
-    "aa",
-    "ih",
-    "ou",
-    "ee",
-    "oh",
-    "blink",
-    "blinkLeft",
-    "blinkRight",
-    "lookUp",
-    "lookDown",
-    "lookLeft",
-    "lookRight",
-    "neutral",
-];
 
 /// Summary of mutations performed by [`NormalizeVrm`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -304,98 +286,34 @@ fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) -> bool {
     // Follow the official VRM 0.x -> VRM 1.0 license migration rules (UniVRM MigrationVrmMeta),
     // retaining the original `licenseName` in metadata for auditability and refusing to invent
     // permissions for unknown/unmapped licenses.
-    match license_name.as_str() {
-        "Redistribution_Prohibited" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(false);
-            meta.credit_notation
-                .get_or_insert_with(|| "required".into());
-            meta.modification.get_or_insert_with(|| "prohibited".into());
-            false
+    let migrated = match license_name.as_str() {
+        "Redistribution_Prohibited" => Some((false, "required", "prohibited", false)),
+        "CC0" => Some((
+            true,
+            "unnecessary",
+            "allowModificationRedistribution",
+            false,
+        )),
+        "CC_BY" | "CC_BY_SA" => Some((true, "required", "allowModificationRedistribution", false)),
+        "CC_BY_NC" | "CC_BY_NC_SA" => {
+            Some((true, "required", "allowModificationRedistribution", true))
         }
-        "CC0" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(true);
-            meta.credit_notation
-                .get_or_insert_with(|| "unnecessary".into());
-            meta.modification
-                .get_or_insert_with(|| "allowModificationRedistribution".into());
-            false
-        }
-        "CC_BY" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(true);
-            meta.credit_notation
-                .get_or_insert_with(|| "required".into());
-            meta.modification
-                .get_or_insert_with(|| "allowModificationRedistribution".into());
-            false
-        }
-        "CC_BY_NC" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(true);
-            meta.credit_notation
-                .get_or_insert_with(|| "required".into());
-            meta.modification
-                .get_or_insert_with(|| "allowModificationRedistribution".into());
-            meta.commercial_usage = Some("personalNonProfit".into());
-            false
-        }
-        "CC_BY_SA" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(true);
-            meta.credit_notation
-                .get_or_insert_with(|| "required".into());
-            meta.modification
-                .get_or_insert_with(|| "allowModificationRedistribution".into());
-            false
-        }
-        "CC_BY_NC_SA" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(true);
-            meta.credit_notation
-                .get_or_insert_with(|| "required".into());
-            meta.modification
-                .get_or_insert_with(|| "allowModificationRedistribution".into());
-            meta.commercial_usage = Some("personalNonProfit".into());
-            false
-        }
-        "CC_BY_ND" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(true);
-            meta.credit_notation
-                .get_or_insert_with(|| "required".into());
-            meta.modification.get_or_insert_with(|| "prohibited".into());
-            false
-        }
-        "CC_BY_NC_ND" => {
-            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-            meta.allow_redistribution.get_or_insert(true);
-            meta.credit_notation
-                .get_or_insert_with(|| "required".into());
-            meta.modification.get_or_insert_with(|| "prohibited".into());
-            meta.commercial_usage = Some("personalNonProfit".into());
-            false
-        }
-        "Other" => {
+        "CC_BY_ND" => Some((true, "required", "prohibited", false)),
+        "CC_BY_NC_ND" => Some((true, "required", "prohibited", true)),
+        "Other"
             if meta
                 .other_license_url
                 .as_deref()
-                .is_some_and(|s| !s.is_empty())
-            {
-                meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
-                meta.allow_redistribution.get_or_insert(false);
-                meta.credit_notation
-                    .get_or_insert_with(|| "required".into());
-                meta.modification.get_or_insert_with(|| "prohibited".into());
-                false
-            } else {
-                ctx.warn(
-                    NAME,
-                    "VRM 0.x licenseName \"Other\" has no otherLicenseUrl; left license_url unset",
-                );
-                true
-            }
+                .is_some_and(|s| !s.is_empty()) =>
+        {
+            Some((false, "required", "prohibited", false))
+        }
+        "Other" => {
+            ctx.warn(
+                NAME,
+                "VRM 0.x licenseName \"Other\" has no otherLicenseUrl; left license_url unset",
+            );
+            return true;
         }
         other => {
             ctx.warn(
@@ -404,9 +322,19 @@ fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) -> bool {
                     "VRM 0.x licenseName {other:?} has no canonical VRM 1.0 mapping; left license_url unset"
                 ),
             );
-            true
+            return true;
+        }
+    };
+    if let Some((redistribution, credit, modification, non_commercial)) = migrated {
+        meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
+        meta.allow_redistribution.get_or_insert(redistribution);
+        meta.credit_notation.get_or_insert_with(|| credit.into());
+        meta.modification.get_or_insert_with(|| modification.into());
+        if non_commercial {
+            meta.commercial_usage = Some("personalNonProfit".into());
         }
     }
+    false
 }
 
 fn reconcile_v1_invariants(
@@ -562,25 +490,14 @@ fn reconcile_v1_invariants(
             let collisions: Vec<String> = expressions
                 .custom
                 .keys()
-                .filter(|name| VRM1_PRESET_EXPRESSIONS.contains(&name.as_str()))
+                .filter(|name| VrmExpressions::STANDARD_V1_PRESETS.contains(&name.as_str()))
                 .cloned()
                 .collect();
             for name in collisions {
                 if let Some(expr) = expressions.custom.remove(&name) {
-                    let mut suffix = 0usize;
-                    let renamed = loop {
-                        let candidate = if suffix == 0 {
-                            format!("{name}_custom")
-                        } else {
-                            format!("{name}_custom_{suffix}")
-                        };
-                        if !expressions.custom.contains_key(&candidate)
-                            && !VRM1_PRESET_EXPRESSIONS.contains(&candidate.as_str())
-                        {
-                            break candidate;
-                        }
-                        suffix += 1;
-                    };
+                    let renamed = VrmExpressions::disambiguate_v1_custom_name(&name, |candidate| {
+                        expressions.custom.contains_key(candidate)
+                    });
                     ctx.warn(
                         NAME,
                         format!(
