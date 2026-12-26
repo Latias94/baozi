@@ -166,29 +166,95 @@ impl<'a> MeshSources<'a> {
             })
     }
 
-    pub(crate) fn is_visible(self, source: MeshPlacements<'_>) -> Result<bool, EvalError> {
-        source.visible(
-            self.scene,
-            self.pose,
-            self.contact_visibility && source.role().is_collision(),
-            self.cancellation,
-        )
-    }
-
-    pub(crate) fn visible(self) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
+    pub(crate) fn with_visibility(
+        self,
+        include_empty: bool,
+    ) -> impl Iterator<Item = Result<(MeshPlacements<'a>, bool), EvalError>> {
+        let mut cache = VisibilityCache::default();
         self.selected().filter_map(move |source| {
             let source = match source {
-                Ok(source) if source.count() == 0 => return None,
+                Ok(source) if !include_empty && source.count() == 0 => return None,
                 Ok(source) => source,
                 Err(error) => return Some(Err(error)),
             };
-            let visible = self.is_visible(source);
-            match visible {
-                Ok(true) => Some(Ok(source)),
-                Ok(false) => None,
-                Err(error) => Some(Err(error)),
-            }
+            Some(cache.visible(self, source).map(|visible| (source, visible)))
         })
+    }
+
+    pub(crate) fn visible(self) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
+        self.with_visibility(false).filter_map(|item| match item {
+            Ok((source, true)) => Some(Ok(source)),
+            Ok((_, false)) => None,
+            Err(error) => Some(Err(error)),
+        })
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct NodeVisibility {
+    effective: Option<bool>,
+    collision_leaf: Option<bool>,
+}
+
+// Each iterator belongs to exactly one scene and pose. A proxy's own hidden
+// state is independent of the effective visibility of its physical owner.
+#[derive(Default)]
+struct VisibilityCache {
+    nodes: Vec<NodeVisibility>,
+    path: Vec<NodeId>,
+}
+
+impl VisibilityCache {
+    fn visible(
+        &mut self,
+        sources: MeshSources<'_>,
+        source: MeshPlacements<'_>,
+    ) -> Result<bool, EvalError> {
+        let Some((_, instance)) = source.instance else {
+            return Ok(true);
+        };
+        let scene = sources.scene;
+        check_cancelled(sources.cancellation)?;
+        if self.nodes.is_empty() {
+            self.nodes.try_reserve_exact(scene.nodes.len())?;
+            self.nodes
+                .resize(scene.nodes.len(), NodeVisibility::default());
+        }
+        let root = if sources.contact_visibility && source.role().is_collision() {
+            source
+                .collision_visibility_root(
+                    scene,
+                    sources.pose,
+                    sources.cancellation,
+                    &mut self.nodes,
+                )?
+                .unwrap_or(instance.node)
+        } else {
+            instance.node
+        };
+        self.path.clear();
+        let mut visible = true;
+        for ancestor in MeshPlacements::ancestors(Some(root), scene, sources.cancellation) {
+            let (id, node) = ancestor?;
+            if let Some(cached) = self.nodes[id.index()].effective {
+                visible = cached;
+                break;
+            }
+            self.path.try_reserve(1)?;
+            self.path.push(id);
+            if !sources
+                .pose
+                .map_or(node.visible, |pose| pose.local_visibility()[id.index()])
+            {
+                visible = false;
+                break;
+            }
+        }
+        for (index, id) in self.path.iter().enumerate() {
+            checkpoint(sources.cancellation, index)?;
+            self.nodes[id.index()].effective = Some(visible);
+        }
+        Ok(visible)
     }
 }
 
@@ -272,38 +338,12 @@ impl MeshPlacements<'_> {
             .map_or(1, Vec::len)
     }
 
-    fn visible(
-        self,
-        scene: &Scene,
-        pose: Option<&ScenePose>,
-        collision: bool,
-        cancellation: Option<&CancellationToken>,
-    ) -> Result<bool, EvalError> {
-        let mut visibility_root = if collision {
-            self.collision_visibility_root(scene, pose, cancellation)?
-        } else {
-            None
-        };
-        for ancestor in self.ancestors(scene, cancellation) {
-            let (id, node) = ancestor?;
-            if let Some(root) = visibility_root {
-                if id != root {
-                    continue;
-                }
-                visibility_root = None;
-            }
-            if !pose.map_or(node.visible, |pose| pose.local_visibility()[id.index()]) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     fn collision_visibility_root(
         self,
         scene: &Scene,
         pose: Option<&ScenePose>,
         cancellation: Option<&CancellationToken>,
+        cache: &mut [NodeVisibility],
     ) -> Result<Option<NodeId>, EvalError> {
         let Some((_, instance)) = self.instance else {
             return Ok(None);
@@ -326,6 +366,10 @@ impl MeshPlacements<'_> {
         {
             return Ok(None);
         }
+        let leaf = &mut cache[instance.node.index()].collision_leaf;
+        if let Some(value) = *leaf {
+            return Ok(if value { node.parent } else { None });
+        }
         for (index, &id) in node.mesh_instances.iter().enumerate() {
             checkpoint(cancellation, index)?;
             let role = scene
@@ -335,19 +379,20 @@ impl MeshPlacements<'_> {
                 ))?
                 .collision_role;
             if role.is_visual() || !role.is_collision() {
+                *leaf = Some(false);
                 return Ok(None);
             }
         }
+        *leaf = Some(true);
         Ok(node.parent)
     }
 
     fn ancestors<'a, 'control>(
-        self,
+        mut next: Option<NodeId>,
         scene: &'a Scene,
         cancellation: Option<&'control CancellationToken>,
     ) -> impl Iterator<Item = Result<(NodeId, &'a baozi_core::Node), EvalError>> + use<'a, 'control>
     {
-        let mut next = self.instance.map(|(_, instance)| instance.node);
         let mut depth = 0;
         std::iter::from_fn(move || {
             let id = next.take()?;
@@ -371,11 +416,15 @@ impl MeshPlacements<'_> {
         scene: &'a Scene,
         cancellation: Option<&'control CancellationToken>,
     ) -> impl Iterator<Item = Result<&'a str, EvalError>> + use<'a, 'control> {
-        self.ancestors(scene, cancellation)
-            .filter_map(|ancestor| match ancestor {
-                Ok((_, node)) => node.name.as_deref().filter(|name| !name.is_empty()).map(Ok),
-                Err(error) => Some(Err(error)),
-            })
+        Self::ancestors(
+            self.instance.map(|(_, instance)| instance.node),
+            scene,
+            cancellation,
+        )
+        .filter_map(|ancestor| match ancestor {
+            Ok((_, node)) => node.name.as_deref().filter(|name| !name.is_empty()).map(Ok),
+            Err(error) => Some(Err(error)),
+        })
     }
 
     pub(crate) fn has_node_name(
@@ -708,5 +757,63 @@ impl Label<'_> {
                     .iter()
                     .chain(other.suffix(&mut right_suffix).as_bytes()),
             )
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+    use baozi_core::{CollisionRole, LogicalMesh};
+
+    #[test]
+    fn deep_visibility_is_iterative_and_recomputed_for_each_traversal() {
+        let mut scene = Scene::new();
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![]));
+        let root = scene.add_root_node(Node::new());
+        let mut last = root;
+        for _ in 0..10000 {
+            last = scene.add_child_node(last, Node::new()).unwrap();
+            scene.add_mesh_instance(last, mesh).unwrap();
+        }
+        let count = |scene: &Scene| {
+            visible_mesh_placements(scene, None, None)
+                .unwrap()
+                .try_fold(0, |n, item| item.map(|_| n + 1))
+        };
+        assert_eq!(count(&scene).unwrap(), 10000);
+        scene[root].visible = false;
+        assert_eq!(count(&scene).unwrap(), 0);
+        scene[root].visible = true;
+        scene[root].parent = Some(last);
+        assert!(matches!(
+            count(&scene),
+            Err(EvalError::InvalidData("cyclic mesh occurrence ancestry"))
+        ));
+        scene[root].parent = Some(NodeId(u32::MAX));
+        assert!(matches!(count(&scene), Err(EvalError::InvalidData(_))));
+    }
+
+    #[test]
+    fn hidden_leaf_with_many_collision_placements_checks_every_role() {
+        let mut scene = Scene::new();
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![]));
+        let root = scene.add_root_node(Node::new());
+        let leaf = scene.add_child_node(root, Node::new()).unwrap();
+        scene[leaf].visible = false;
+        for _ in 0..5000 {
+            let id = scene.add_mesh_instance(leaf, mesh).unwrap();
+            scene[id].collision_role = CollisionRole::Collision;
+        }
+        let count = |scene: &Scene| {
+            MeshSources::contact_filtered(scene, None, GeometryRoleFilter::CollisionOnly, None)
+                .visible()
+                .try_fold(0, |n, item| item.map(|_| n + 1))
+        };
+        assert_eq!(count(&scene).unwrap(), 5000);
+        scene[leaf].mesh_instances.push(MeshInstanceId(u32::MAX));
+        assert!(matches!(count(&scene), Err(EvalError::InvalidData(_))));
+        scene[leaf].mesh_instances.pop();
+        scene.add_mesh_instance(leaf, mesh).unwrap();
+        assert_eq!(count(&scene).unwrap(), 0);
     }
 }

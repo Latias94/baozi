@@ -393,3 +393,31 @@ fn reorder_skin_palette_enforces_dfs_promotes_intermediates_and_forks_shared_mes
         AnimationTarget::NodeRotation(_)
     ));
 }
+
+#[test]
+fn dense_markers_keep_first_equivalent_event_and_stable_order() {
+    let mut scene = Scene::new();
+    let mut clip = AnimationClip::new(2., vec![]);
+    let mut expected = Vec::new();
+    for i in 0..2000 {
+        let mut marker = AnimationMarker::new("sync", 1.);
+        marker
+            .metadata
+            .insert("id".into(), baozi_core::MetadataValue::Int(i));
+        expected.push(marker);
+    }
+    clip.markers = expected.clone();
+    clip.markers.extend(expected.iter().rev().cloned());
+    for time in [1.125, 1.25] {
+        let mut marker = expected[0].clone();
+        marker.time = time;
+        clip.markers.push(marker);
+    }
+    expected.push(clip.markers.last().unwrap().clone());
+    scene.animations.push(clip);
+    SanitizeAnimations::default()
+        .with_min_key_interval_sec(0.125)
+        .run_with_stats(&mut scene, &mut PassContext::new())
+        .unwrap();
+    assert_eq!(scene.animations[0].markers, expected);
+}

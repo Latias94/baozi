@@ -173,11 +173,13 @@ impl<'package> Model<'package> {
                     let [name] = attrs(&start, ["name"])?;
                     let name = required(&name, "name")?;
                     charge_metadata_bytes(&mut metadata_bytes, name.len())?;
+                    xml.charge_embedded_bytes(name.len())?;
+                    let mut key = String::new();
+                    key.try_reserve_exact(name.len())
+                        .map_err(|_| crate::reserve("metadata name", name.len()))?;
+                    key.push_str(name);
                     let text = xml.metadata_text(&mut metadata_bytes)?;
-                    if metadata
-                        .insert(name.to_owned(), MetadataValue::String(text))
-                        .is_some()
-                    {
+                    if metadata.insert(key, MetadataValue::String(text)).is_some() {
                         return Err(invalid("duplicate model metadata name"));
                     }
                     Ok(())

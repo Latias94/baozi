@@ -125,9 +125,10 @@ impl PostProcessReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PostProcessBudget {
-    /// Maximum total output vertices in one weld pass or one `unify_primitive` call.
+    /// Maximum output vertices in a geometry bake, weld pass or `unify_primitive` call.
     pub max_vertices: usize,
-    /// Maximum total output indices in one weld pass or one `unify_primitive` call.
+    /// Maximum output indices in a geometry bake, weld pass or `unify_primitive` call.
+    /// Geometry baking counts corners for non-indexed primitives.
     /// Triangulation uses this limit for triangles created from polygons, at three indices each.
     pub max_indices: usize,
     /// Maximum estimated additional bytes for passes that account for working and output buffers.

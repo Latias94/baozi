@@ -2,7 +2,9 @@ use std::borrow::Cow;
 
 use baozi_import::{
     AssetPath, ImportContext, ImportError, ImportErrorKind, ImportLimits, SourceLocation,
-    util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader, normalize_xml10_line_endings},
+    util::xml::{
+        Attribute, Event, StartTag, XmlOptions, XmlReader, try_normalize_xml10_line_endings,
+    },
 };
 
 use crate::{invalid, reserve};
@@ -141,17 +143,27 @@ impl<'data, 'import> Xml<'data, 'import> {
         let mut attributes = Vec::new();
         loop {
             let mut character = [0; 4];
+            let _scratch;
             let content = match self.read(&mut attributes)? {
                 Event::End(_) => return Ok(result),
                 Event::Text(text) | Event::CData(text) => {
                     check_encoded_text_bytes(text.len())?;
-                    normalize_xml10_line_endings(text)
+                    _scratch = if text.contains('\r') {
+                        Some(
+                            self.context
+                                .reserve_bytes("3MF metadata normalization", text.len() as u64)?,
+                        )
+                    } else {
+                        None
+                    };
+                    try_normalize_xml10_line_endings(text)?
                 }
                 Event::Reference(reference) => Cow::Borrowed(reference.encode_utf8(&mut character)),
                 Event::Comment(_) | Event::ProcessingInstruction(_) => continue,
                 _ => return Err(invalid("expected XML text content")),
             };
             charge_metadata_bytes(used, content.len())?;
+            self.charge_embedded_bytes(content.len())?;
             result
                 .try_reserve(content.len())
                 .map_err(|_| reserve("metadata text", content.len()))?;

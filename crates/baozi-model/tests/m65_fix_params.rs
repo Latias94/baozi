@@ -233,6 +233,8 @@ fn text_error_exposes_signed_iteration_context() {
         error.iteration_context(),
         &[("i".into(), LoopIterValue::Signed(-1))]
     );
+    assert!(error.to_string().contains("loop iterations [-1]"));
+    assert!(!error.to_string().contains("18446744073709551615"));
 }
 
 #[test]

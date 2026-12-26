@@ -89,12 +89,9 @@ impl<'a> Lowerer<'a, '_> {
                         )
                         .into());
                     }
-                    let declaration = declarations.get(name).ok_or_else(|| {
-                        ModelError::new(
-                            ModelErrorKind::InvalidRecipe,
-                            format!("params.{name}: unknown parameter override"),
-                        )
-                    })?;
+                    let declaration = declarations
+                        .get(name)
+                        .ok_or_else(|| TextError::unknown_override(name))?;
                     let value =
                         parse_cli_value(declaration.kind, self.parameters[name], raw, self.ledger)
                             .map_err(|mut error| {
@@ -187,10 +184,13 @@ impl<'a> Lowerer<'a, '_> {
         value: &Value,
     ) -> Result<(), TextError> {
         let key = self.name(name)?;
-        let dimension =
-            self.parameters.get(&key).copied().ok_or_else(|| {
-                TextError::invalid(name.span, format!("unknown parameter {key:?}"))
-            })?;
+        let dimension = self.parameters.get(&key).copied().ok_or_else(|| {
+            TextError::coded(
+                "bzi.unknown_parameter",
+                name.span,
+                format!("unknown parameter {key:?}"),
+            )
+        })?;
         if overrides.contains_key(&key) {
             return Err(duplicate(&key, name.span));
         }

@@ -245,7 +245,8 @@ impl Parser<'_, '_, '_> {
                     Kind::Eof | Kind::CloseBrace | Kind::Semicolon | Kind::Comma
                 ) =>
             {
-                Err(self.invalid(token.span, "reserved keyword cannot start a declaration"))
+                Err(self
+                    .reserved_keyword(token.span, "reserved keyword cannot start a declaration"))
             }
             _ => self.value(depth, Mode::BLOCK).map(Statement::Expression),
         }
@@ -457,7 +458,7 @@ impl Parser<'_, '_, '_> {
         if name.contains("__") {
             Err(self.invalid(token.span, "new binding names cannot contain `__`"))
         } else if is_reserved(name) {
-            Err(self.invalid(token.span, "reserved keyword cannot name a binding"))
+            Err(self.reserved_keyword(token.span, "reserved keyword cannot name a binding"))
         } else {
             Ok(token)
         }

@@ -634,3 +634,80 @@ fn invalid_deform_anchor_emits_single_diagnostic() {
         assert_eq!(report.diagnostics[0].code, "bzi.invalid_deform_anchor");
     }
 }
+
+#[test]
+fn override_names_cannot_change_diagnostic_codes() {
+    for name in ["division by zero", "reserved keyword"] {
+        let report = check_recipe_bzi_with_cli_params(
+            "bzi 1",
+            &[(name.into(), "1".into())],
+            &ModelBudget::default(),
+            &TextParseBudget::default(),
+            &TemplateBudget::default(),
+            CsgControl::default(),
+            &NullResolver,
+        );
+        assert_eq!(report.diagnostics[0].code, "bzi.unknown_parameter");
+        assert!(report.diagnostics[0].message.contains(name));
+        let typed = |source: &str| {
+            check_recipe_bzi(
+                source,
+                &BTreeMap::from([(name.into(), baozi_model::recipe::ParamValue::Bool(true))]),
+                &ModelBudget::default(),
+                &TextParseBudget::default(),
+                &TemplateBudget::default(),
+                CsgControl::default(),
+                &NullResolver,
+            )
+        };
+        assert_eq!(typed("bzi 1").diagnostics[0].code, "bzi.unknown_parameter");
+        let invalid = typed(&format!("bzi 1\nparam {name:?}: float = 1.0"));
+        assert_eq!(invalid.diagnostics[0].code, "bzi.invalid_recipe");
+        assert!(invalid.diagnostics[0].message.contains(name));
+    }
+    for source in [
+        "bzi 1\nlet x = 1.0 / 0.0",
+        "bzi 1\npart = box($(1 / 0),1,1)",
+    ] {
+        let report = check(source);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "bzi.math_domain_error"),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn legacy_module_provider_receives_only_remaining_bytes() {
+    struct Bounded;
+    impl SourceResolver for Bounded {
+        fn resolve(&self, _: &str) -> Result<Option<String>, ModelError> {
+            panic!("unbounded read")
+        }
+        fn resolve_bounded(
+            &self,
+            id: &str,
+            max_bytes: usize,
+        ) -> Result<Option<String>, ModelError> {
+            assert_eq!(id, "part.bzi");
+            assert_eq!(max_bytes, 5);
+            Ok(Some("bzi 1".into()))
+        }
+    }
+    let source = "bzi 1\nuse \"./part.bzi\" as part";
+    let mut limits = TextParseBudget::default();
+    limits.max_source_bytes = source.len() + 5;
+    parse_recipe_bzi_with_control(
+        source,
+        &ModelBudget::default(),
+        &limits,
+        &TemplateBudget::default(),
+        CsgControl::default(),
+        &Bounded,
+    )
+    .unwrap();
+}

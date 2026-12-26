@@ -56,7 +56,8 @@ impl<'a> MeshEdits<'a> {
             if vertices > budget.max_vertices || indices > budget.max_indices {
                 return Err(exhausted("staged vertex and index"));
             }
-            clone_budget::mesh(source, work)?;
+            work.charge(crate::passes::clone_bytes::mesh(source, &|| work.step())?)?
+                .retain();
             let mut mesh = source.clone();
             for draw in draws.iter().filter(|draw| geometry.projectable(draw)) {
                 work.step()?;

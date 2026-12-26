@@ -105,6 +105,7 @@ fn recipe_json_mimic_converts_offsets_and_checks_forward_references() {
     for (kind, alias, authored, offset) in [
         ("prismatic", "offset_m", 0.005, 0.005),
         ("revolute", "offset_deg", 15.0, 15.0_f64.to_radians()),
+        ("continuous", "offset_deg", 15.0, 15.0_f64.to_radians()),
     ] {
         for field in ["offset", alias] {
             let recipe = from_json(&gripper(
@@ -132,6 +133,24 @@ fn recipe_json_mimic_converts_offsets_and_checks_forward_references() {
     let follower = &scene[scene[scene.roots[0]].children[0]];
     let mimic = follower.joint.as_ref().unwrap().mimic.as_ref().unwrap();
     assert_eq!((mimic.multiplier, mimic.offset), (1.0, 0.0));
+}
+
+#[test]
+fn recipe_rejects_mismatched_and_duplicate_mimic_offsets() {
+    for (kind, fields) in [
+        ("revolute", json!({"offset_m":0})),
+        ("continuous", json!({"offset_m":1})),
+        ("prismatic", json!({"offset_deg":0})),
+        ("prismatic", json!({"offset":0,"offset_m":0})),
+        ("revolute", json!({"offset":1,"offset_deg":1})),
+        ("continuous", json!({"offset_deg":1,"offset_m":1})),
+    ] {
+        let mut mimic = fields;
+        mimic["joint"] = json!("left_jaw_joint");
+        let bytes = serde_json::to_vec(&gripper(kind, mimic)).unwrap();
+        let error = Recipe::from_json_bounded(&bytes, &ModelBudget::default()).unwrap_err();
+        assert!(error.message.contains("offset"), "{error}");
+    }
 }
 
 #[test]
