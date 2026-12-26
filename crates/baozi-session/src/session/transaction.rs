@@ -8,10 +8,10 @@ use crate::diagnostics::AuditSnapshot;
 use crate::disk_recipe::DiskWrite;
 use crate::disk_recipe::SavedWorkspace;
 use crate::edit::{apply_ops_with_control, locate_bzi_error};
-use crate::error::{corrupt, invalid};
+use crate::error::invalid;
 use crate::history::{
     HeadManifest, ReceiptIndex, check_expected, check_request_id, encode_revision, head_conflict,
-    load_commit, previous_content, read_commit_revision, read_revision,
+    previous_content, read_commit_revision, read_revision,
 };
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::request::validate_render_outputs;
@@ -20,15 +20,19 @@ use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
     ChangedParts, CheckpointRecord, CommitAction, CommitRecord, DiskRecipeBinding, EditRequest,
     GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec, RecipeRevision,
-    SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest,
-    UndoTarget,
+    SessionControl, SessionError, SessionErrorKind, SessionReceipt, SessionRequest, UndoTarget,
 };
 
 use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
 
 mod history_edit;
+mod replay;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod workspace;
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use replay::use_workspace_asset_root;
+use replay::{check_binding, intent_conflict, prior_head, replay_direct, resolve_edit_plan};
 
 type EditResolver<'a, 'plan> =
     dyn Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'plan>, SessionError> + 'a;
@@ -734,101 +738,6 @@ impl Session {
             disk_write,
         }))
     }
-}
-
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
-fn use_workspace_asset_root(edit: &mut EditRequest, control: &SessionControl) {
-    if edit.asset_ingest.is_none() && control.asset_root.is_some() {
-        edit.asset_ingest = Some(crate::AssetIngest {
-            asset_root: control.asset_root.clone(),
-            ..Default::default()
-        });
-    }
-}
-
-fn resolve_edit_plan<'a>(
-    request: &mut SessionRequest,
-    revision: Option<&RecipeRevision>,
-    resolve: &EditResolver<'_, 'a>,
-) -> Result<EditAnnotations<'a>, SessionError> {
-    let SessionRequest::Edit(edit) = request else {
-        unreachable!("only edit operations are resolved from a baseline");
-    };
-    let plan = resolve(revision)?;
-    edit.ops = plan.ops;
-    edit.import_policy = plan.import_policy;
-    Ok(EditAnnotations {
-        legacy_replay_policy: plan.legacy_replay_policy,
-        format_recipe_error: plan.format_recipe_error,
-        disk_recipe: plan.disk_recipe,
-    })
-}
-
-fn prior_head(
-    store: &Maintenance<'_>,
-    head: &HeadManifest,
-    commit_id: &str,
-    commit_seq: u64,
-) -> Result<SessionHead, SessionError> {
-    if commit_seq > head.public.commit_seq {
-        return Err(corrupt("receipt index sequence is ahead of HEAD"));
-    }
-    let commit = load_commit(store, head, commit_id, commit_seq)?;
-    let commit_seq = commit.commit_seq - 1;
-    let recipe_rev = commit
-        .parent_commit
-        .as_deref()
-        .map(|id| load_commit(store, head, id, commit_seq).map(|parent| parent.recipe_rev))
-        .transpose()?
-        .flatten();
-    Ok(SessionHead {
-        store_instance_id: commit.store_instance_id,
-        commit_seq,
-        recipe_rev,
-        head_commit: commit.parent_commit,
-    })
-}
-
-fn replay_direct(
-    store: &Maintenance<'_>,
-    head: &HeadManifest,
-    index: &ReceiptIndex,
-    id: &str,
-    digest: &str,
-    authorized: Option<&Path>,
-) -> Result<Option<SessionReceipt>, SessionError> {
-    if authorized.is_some() && index.entries.contains_key(id) {
-        check_binding(store, head, index, id, authorized)?;
-    }
-    index.replay(store, &head.public, id, digest)
-}
-
-fn check_binding(
-    store: &Maintenance<'_>,
-    head: &HeadManifest,
-    index: &ReceiptIndex,
-    id: &str,
-    requested: Option<&Path>,
-) -> Result<(), SessionError> {
-    let entry = &index.entries[id];
-    let original = load_commit(store, head, &entry.commit_id, entry.commit_seq)?;
-    if original
-        .workspace
-        .as_ref()
-        .map(|tree| tree.binding.entry.as_path())
-        .or(original.binding_entry.as_deref())
-        != requested
-    {
-        return Err(intent_conflict());
-    }
-    Ok(())
-}
-
-fn intent_conflict() -> SessionError {
-    SessionError::new(
-        SessionErrorKind::IdempotencyConflict,
-        "request_id already identifies a different intent",
-    )
 }
 
 #[cfg(test)]

@@ -92,7 +92,7 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
     assert_eq!(default.shading_shift, 0.0);
     assert_eq!(default.shading_toony, 0.9);
     assert_eq!(default.gi_equalization, 0.9);
-    assert_eq!(default.rim_fresnel_power, 1.0);
+    assert_eq!(default.rim_fresnel_power, 5.0);
     assert_eq!(default.rim_lift, 0.0);
     assert_eq!(default.rim_lighting_mix, 1.0);
     assert_eq!(default.outline_width_mode, ToonOutlineWidthMode::None);
@@ -309,7 +309,8 @@ fn texture_strength_checks_role_specific_ranges() {
         (ShadeColor, Swizzle::RGB, SrgbColor, false),
         (Matcap, Swizzle::RGB, SrgbColor, false),
         (Rim, Swizzle::RGB, SrgbColor, false),
-        (OutlineWidth, Swizzle::RED, Data, false),
+        (OutlineWidth, Swizzle::GREEN, Data, false),
+        (UvAnimationMask, Swizzle::BLUE, Data, false),
         (DiffuseTransmission, Swizzle::RED, Data, false),
         (DiffuseTransmissionColor, Swizzle::RGB, SrgbColor, false),
     ] {
@@ -406,9 +407,12 @@ fn texture_bindings_validate_output_lanes_and_color_interpretation() {
         (ShadingShift, Swizzle::RED, Data, true),
         (ShadingShift, Swizzle::RGB, Data, false),
         (ShadingShift, Swizzle::RED, SrgbColor, false),
-        (OutlineWidth, Swizzle::RED, Data, true),
+        (OutlineWidth, Swizzle::GREEN, Data, true),
         (OutlineWidth, Swizzle::RGB, Data, false),
-        (OutlineWidth, Swizzle::RED, LinearColor, false),
+        (OutlineWidth, Swizzle::GREEN, LinearColor, false),
+        (UvAnimationMask, Swizzle::BLUE, Data, true),
+        (UvAnimationMask, Swizzle::RGB, Data, false),
+        (UvAnimationMask, Swizzle::BLUE, LinearColor, false),
     ] {
         assert_eq!(
             texture_binding(role, swizzle, color).is_valid(),
@@ -416,6 +420,12 @@ fn texture_bindings_validate_output_lanes_and_color_interpretation() {
             "{role:?} with {swizzle:?} and {color:?}"
         );
     }
+    let outline_default = TextureBinding::new(OutlineWidth, TextureId::new(0));
+    assert_eq!(outline_default.swizzle, Swizzle::GREEN);
+    assert_eq!(outline_default.color_interpretation, Data);
+    let uv_mask_default = TextureBinding::new(UvAnimationMask, TextureId::new(0));
+    assert_eq!(uv_mask_default.swizzle, Swizzle::BLUE);
+    assert_eq!(uv_mask_default.color_interpretation, Data);
     let mut binding = texture_binding(BaseColor, Swizzle::RGBA, SrgbColor);
     binding.transform.rotation = f32::NAN;
     assert!(!binding.is_valid());

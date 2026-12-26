@@ -873,3 +873,36 @@ fn colored_solid_reassembles_the_same_shared_edges_after_strict_readback() {
     );
     assert_eq!(after.meshes[0].primitives.len(), 2);
 }
+
+#[test]
+fn missing_uv_channel_uses_dedicated_code_separate_from_extra_uv_channels() {
+    let mut scene = native(vec![triangle()]);
+    let image = scene.add_image(Image::new(ImageData::Encoded {
+        bytes: PNG.into(),
+        media_type: Some("image/png".into()),
+        uri: None,
+    }));
+    let texture = scene.add_texture(Texture::new(image));
+    let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+        metallic: 0.0,
+        roughness: 1.0,
+        ..Default::default()
+    });
+    material
+        .bindings
+        .push(TextureBinding::new(TextureRole::BaseColor, texture));
+    scene.meshes[0].primitives[0].material = Some(scene.add_material(material));
+
+    // Bound base-color texture with no UV channel emits `3mf.missing_uv_channel`.
+    assert_strict_loss(&scene, "3mf.missing_uv_channel");
+
+    // Adding a matching UV channel plus an extra unused UV channel emits `3mf.uv_channels`,
+    // not `3mf.missing_uv_channel`.
+    let uv = TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+    );
+    scene.meshes[0].primitives[0].texcoords.push(uv.clone());
+    scene.meshes[0].primitives[0].texcoords.push(uv);
+    assert_strict_loss(&scene, "3mf.uv_channels");
+}

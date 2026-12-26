@@ -374,6 +374,76 @@ fn lint_separates_expected_stl_losses_from_lost_geometry() {
 }
 
 #[test]
+fn lint_separates_3mf_missing_uv_channel_from_extra_uv_channels() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+
+    let png = encode_rgba8_png(2, 2, &[255, 0, 0, 255].repeat(4)).unwrap();
+    let make_textured_cube = |uv_count: usize| {
+        let mut scene = cube(1.0, [0.0; 3], false);
+        let uv0 = scene.meshes[0].primitives[0].texcoords[0].clone();
+        scene.meshes[0].primitives[0].texcoords.clear();
+        for _ in 0..uv_count {
+            scene.meshes[0].primitives[0].texcoords.push(uv0.clone());
+        }
+        let image = scene.add_image(encoded(png.clone(), "image/png"));
+        let texture = scene.add_texture(Texture::new(image));
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+            metallic: 0.0,
+            roughness: 1.0,
+            ..Default::default()
+        });
+        material
+            .bindings
+            .push(TextureBinding::new(TextureRole::BaseColor, texture));
+        assign_material(&mut scene, material);
+        scene
+    };
+
+    let (gltf_bytes, _) = Exporter::default()
+        .export_to_bytes("missing_uv.gltf", &make_textured_cube(1))
+        .unwrap();
+    let mut doc: Value = serde_json::from_slice(&gltf_bytes).unwrap();
+    doc["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TEXCOORD_0");
+    fs::write(
+        dir.join("missing_uv.gltf"),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+    let missing_report = report(
+        dir,
+        &["lint", "missing_uv.gltf", "--for-export", "3mf", "--json"],
+        0,
+    );
+    let missing_diags = missing_report["export_simulation"]["diagnostics"]
+        .as_array()
+        .unwrap();
+    let missing_entry = missing_diags
+        .iter()
+        .find(|row| row["code"] == "3mf.missing_uv_channel")
+        .expect("expected 3mf.missing_uv_channel diagnostic");
+    assert_eq!(missing_entry["expected"], false);
+
+    write_scene(dir, "extra_uv.glb", &make_textured_cube(2));
+    let extra_report = report(
+        dir,
+        &["lint", "extra_uv.glb", "--for-export", "3mf", "--json"],
+        0,
+    );
+    let extra_diags = extra_report["export_simulation"]["diagnostics"]
+        .as_array()
+        .unwrap();
+    let extra_entry = extra_diags
+        .iter()
+        .find(|row| row["code"] == "3mf.uv_channels")
+        .expect("expected 3mf.uv_channels diagnostic");
+    assert_eq!(extra_entry["expected"], true);
+}
+
+#[test]
 fn lint_reports_a_fatal_export_simulation_in_json() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

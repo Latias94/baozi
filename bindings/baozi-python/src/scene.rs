@@ -9,8 +9,8 @@ use baozi::eval::{
 use baozi::postprocess::PostProcessProgress;
 use baozi::scene::{AnimationClipId, Axis, FrontFaceWinding, Handedness, UvOrigin};
 use baozi::{
-    Aabb, CancellationToken as CoreToken, EvalError, ImportError, ImportLimits, PassContext,
-    Pipeline, PostProcessError, Scene as CoreScene, SceneSpace as CoreSceneSpace,
+    CancellationToken as CoreToken, EvalError, ImportError, ImportLimits, PassContext, Pipeline,
+    PostProcessError, Scene as CoreScene, SceneSpace as CoreSceneSpace,
 };
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
@@ -624,97 +624,8 @@ fn axis_name(axis: Axis) -> &'static str {
     }
 }
 
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Bounds {
-    min: (f32, f32, f32),
-    max: (f32, f32, f32),
-}
-
-impl From<Aabb> for Bounds {
-    fn from(bounds: Aabb) -> Self {
-        let [x0, y0, z0] = bounds.min.to_array();
-        let [x1, y1, z1] = bounds.max.to_array();
-        Self {
-            min: (x0, y0, z0),
-            max: (x1, y1, z1),
-        }
-    }
-}
-
-#[pymethods]
-impl Bounds {
-    fn __repr__(&self) -> String {
-        format!("Bounds(min={:?}, max={:?})", self.min, self.max)
-    }
-}
-
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Node {
-    id: u32,
-    name: Option<String>,
-    visible: bool,
-    effective_visible: bool,
-    parent: Option<u32>,
-    children: Vec<u32>,
-    meshes: Vec<u32>,
-    local_transform: [[f32; 4]; 4],
-}
-
-#[pymethods]
-impl Node {
-    fn __repr__(&self) -> String {
-        format!(
-            "Node(id={}, name={}, parent={})",
-            self.id,
-            repr_option(self.name.as_deref()),
-            repr_option(self.parent),
-        )
-    }
-}
-
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Material {
-    id: u32,
-    name: Option<String>,
-    shading_model: String,
-    base_color: Option<(f32, f32, f32, f32)>,
-    metallic: Option<f32>,
-    roughness: Option<f32>,
-    double_sided: bool,
-}
-
-#[pymethods]
-impl Material {
-    fn __repr__(&self) -> String {
-        format!(
-            "Material(id={}, name={}, shading_model={:?})",
-            self.id,
-            repr_option(self.name.as_deref()),
-            self.shading_model,
-        )
-    }
-}
-
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Animation {
-    id: u32,
-    name: Option<String>,
-    duration_seconds: f64,
-    channel_count: usize,
-}
-
-#[pymethods]
-impl Animation {
-    fn __repr__(&self) -> String {
-        format!(
-            "Animation(id={}, name={}, duration_seconds={:?}, channels={})",
-            self.id,
-            repr_option(self.name.as_deref()),
-            self.duration_seconds,
-            self.channel_count,
-        )
-    }
-}
+mod types;
+pub(crate) use types::{Animation, Bounds, Material, Node};
 
 enum ProcessingFailure {
     Pass(PostProcessError),
