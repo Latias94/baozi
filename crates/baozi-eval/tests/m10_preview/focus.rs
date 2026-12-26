@@ -10,7 +10,7 @@ use baozi_eval::preview::{
 };
 use baozi_eval::{EvalError, SceneEvaluator, ScenePose, visible_occurrence_labels};
 
-use crate::{bare, cuboid, inspect, named, part, pixel, quad, translation};
+use super::{bare, cuboid, inspect, named, part, pixel, quad, translation};
 
 fn unlit(color: [f32; 4]) -> Material {
     let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {

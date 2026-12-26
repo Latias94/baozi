@@ -3,7 +3,7 @@ use baozi_core::{
 };
 use baozi_eval::preview::{PreviewInspection, PreviewMode, PreviewView, render_scene_preview};
 
-use crate::{bare, inspect, named, part, pixel, quad};
+use super::{bare, inspect, named, part, pixel, quad};
 
 fn unlit(base_color: [f32; 4]) -> Material {
     let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {

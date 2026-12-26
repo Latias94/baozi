@@ -11,7 +11,7 @@ use baozi_eval::preview::{
     preflight_visual_comparison, render_scene_preview,
 };
 
-use crate::{bare, cuboid, pixel, quad};
+use super::{bare, cuboid, pixel, quad};
 
 #[test]
 fn orbit_angles_use_the_scene_axes_and_report_exact_millidegrees() {

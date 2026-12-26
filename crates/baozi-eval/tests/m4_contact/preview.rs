@@ -11,7 +11,7 @@ use baozi_eval::{
 };
 
 use super::mating::{horizontal_pair, mating_patch};
-use crate::{attach, contact_audit_config, cuboid, instanced_pair, only_pair, triangle};
+use super::{attach, contact_audit_config, cuboid, instanced_pair, only_pair, triangle};
 
 pub(super) const AMBER: [u8; 4] = [255, 177, 38, 255];
 const RED: [u8; 4] = [255, 44, 53, 255];

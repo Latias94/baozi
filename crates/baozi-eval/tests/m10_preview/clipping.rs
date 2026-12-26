@@ -12,7 +12,7 @@ use baozi_eval::preview::{
     render_scene_preview_with_inspection, render_scene_preview_with_textures,
 };
 
-use crate::{bare, cuboid, inspect, named, part, pixel, quad, translation};
+use super::{bare, cuboid, inspect, named, part, pixel, quad, translation};
 
 fn cut(normal: [f64; 3], offset_m: f64) -> PreviewInspection {
     PreviewInspection::default().with_clip_plane(PreviewClipPlane::new(normal, offset_m).unwrap())

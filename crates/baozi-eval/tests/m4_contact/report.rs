@@ -7,7 +7,7 @@ use baozi_eval::{
 };
 
 use super::mating::horizontal_pair;
-use crate::{
+use super::{
     analyze, assert_close, assert_finding, attach, contact_audit_config, cuboid, has_finding,
     instanced_pair, only_pair, translation, triangle,
 };

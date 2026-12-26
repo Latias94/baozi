@@ -8,7 +8,7 @@ use baozi_eval::preview::{
     PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView, render_scene_preview,
 };
 
-use crate::{cuboid, image, pixel};
+use super::{cuboid, image, pixel};
 
 fn strip(depth: [f64; 3], units: f64, backface: bool) -> Scene {
     let mut scene = Scene::new();

@@ -11,7 +11,7 @@ use baozi_eval::{
     render_contact_preview_with_analysis_and_inspection,
 };
 
-use crate::{bare, cuboid, inspect, named, part, translation};
+use super::{bare, cuboid, inspect, named, part, translation};
 
 #[test]
 fn prepared_contact_evidence_survives_focus_and_section_at_rest_and_at_a_sample() {

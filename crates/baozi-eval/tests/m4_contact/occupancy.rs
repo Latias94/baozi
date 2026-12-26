@@ -1,7 +1,7 @@
 use baozi_core::{FrontFaceWinding, Handedness, Primitive};
 use baozi_eval::ContactClassification::{Contact, Disjoint, Intersecting};
 
-use crate::{analyze, assert_only_disjoint, contained_pair, cuboid, instanced_pair, only_pair};
+use super::{analyze, assert_only_disjoint, contained_pair, cuboid, instanced_pair, only_pair};
 
 fn overlapping_boxes() -> Vec<Primitive> {
     vec![cuboid([0.0; 3], [2.0; 3]), cuboid([1.0; 3], [3.0; 3])]

@@ -6,7 +6,7 @@ use baozi_eval::preview::{
 };
 use baozi_eval::{ContactAuditConfig, ScenePose, analyze_pose_contacts};
 
-use crate::{cuboid, image, pixel};
+use super::{cuboid, image, pixel};
 
 fn named(name: &str) -> Node {
     let mut node = Node::new();

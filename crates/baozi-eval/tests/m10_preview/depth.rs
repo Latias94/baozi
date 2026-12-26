@@ -5,7 +5,7 @@ use baozi_eval::preview::{
     render_scene_preview,
 };
 
-use crate::{bare, cuboid, inspect, named, part, pixel, quad};
+use super::{bare, cuboid, inspect, named, part, pixel, quad};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 

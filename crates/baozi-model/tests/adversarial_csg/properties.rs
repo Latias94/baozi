@@ -490,8 +490,8 @@ mod csg {
     use baozi_core::{AttributeDomain, Scene, TexcoordValues};
     use baozi_model::math::{cross, dot, sub};
 
+    use super::super::csg_recipes::{MATERIALS, randomized_recipe};
     use super::*;
-    use crate::csg_recipes::{MATERIALS, randomized_recipe};
 
     type Vertex = [i64; 3];
 

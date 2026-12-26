@@ -12,7 +12,7 @@ use baozi_eval::preview::{
 };
 use baozi_eval::{EvalError, SceneEvaluator, ScenePose};
 
-use crate::{compare, config, quad, unplaced};
+use super::{compare, config, quad, unplaced};
 
 fn material(base_color: [f32; 4]) -> Material {
     Material::pbr_metallic_roughness(PbrMetallicRoughness {
