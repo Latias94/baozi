@@ -23,7 +23,7 @@ parallel = ["dep:rayon", "baozi-import/parallel"]
 baozi-core.workspace = true
 baozi-import = { workspace = true, features = ["archive"] }
 glam.workspace = true
-half = { version = "2", default-features = false }
+half.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = { workspace = true, optional = true }

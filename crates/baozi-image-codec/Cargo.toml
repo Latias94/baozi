@@ -23,9 +23,9 @@ parallel = ["dep:rayon", "baozi-postprocess/parallel"]
 baozi-core.workspace = true
 baozi-import.workspace = true
 baozi-postprocess.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "tga", "webp"] }
+image = { workspace = true, features = ["bmp", "jpeg", "tga", "webp"] }
 image-webp = "0.2.5"
-png = { version = "0.18", default-features = false }
+png.workspace = true
 rusty_dds = { version = "0.11.6", default-features = false, features = ["decode"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 zune-jpeg = { version = "0.5", default-features = false }

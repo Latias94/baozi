@@ -268,6 +268,8 @@ dependencies = [
  "baozi-import",
  "baozi-model",
  "baozi-postprocess",
+ "base64",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
