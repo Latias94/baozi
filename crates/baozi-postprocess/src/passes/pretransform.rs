@@ -11,7 +11,7 @@ use super::scene_references::{is_pinned, node_pointer, vrm_nodes};
 use super::space::{map_positions, map_rows, reverse_winding};
 use super::topology::checkpoint;
 use super::vertex_map::{filled, reserved};
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{ArenaEdit, PassContext, PostProcessError, PostProcessPass};
 
 /// Bakes static mesh placements into world-space geometry.
 /// Baked instances keep their IDs and move to an identity root. The authored hierarchy
@@ -100,7 +100,7 @@ impl PostProcessPass for PreTransformVertices {
         scene.roots.try_reserve(1)?;
         ctx.check_cancelled()?;
 
-        meshes.commit(scene, &mesh_ids);
+        meshes.commit(scene, &mesh_ids, ctx);
         for node in &mut scene.nodes {
             node.mesh_instances
                 .retain(|id| placements.get(id.index()).is_none_or(Option::is_none));
@@ -199,7 +199,20 @@ impl BakedMeshes {
         Ok(mesh_ids)
     }
 
-    pub(super) fn commit(self, scene: &mut Scene, ids: &[MeshId]) {
+    pub(super) fn commit(self, scene: &mut Scene, ids: &[MeshId], ctx: &mut PassContext<'_>) {
+        let mut origins = if ctx.arena_remap().is_some()
+            && self
+                .variants
+                .iter()
+                .zip(ids)
+                .any(|((source, _), &id)| id != *source)
+        {
+            let mut list = Vec::with_capacity(scene.meshes.len() + ids.len());
+            list.extend((0..scene.meshes.len()).map(|index| Some(MeshId(index as u32))));
+            Some(list)
+        } else {
+            None
+        };
         for ((source, mut mesh), &id) in self.variants.into_iter().zip(ids) {
             if id == source {
                 scene[id] = mesh;
@@ -207,7 +220,13 @@ impl BakedMeshes {
                 scene[source].source_index = None;
                 mesh.source_index = None;
                 scene.meshes.push(mesh);
+                if let Some(list) = &mut origins {
+                    list.push(Some(source));
+                }
             }
+        }
+        if let Some(origins) = origins {
+            ctx.record_arena_edit(ArenaEdit::MeshOrigins(origins));
         }
     }
 }

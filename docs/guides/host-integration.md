@@ -78,12 +78,23 @@ for diag in &report.diagnostics {
 let scene = report.scene;
 ```
 
-> **Real-world VRM 0.x caveat:** Community VRM 0.x files frequently contain minor legacy
-> schema quirks (for example `stiffness` instead of the VRM 0.x typo `stiffiness`, minor
-> `materialProperties` table mismatches, or out-of-range `dragForce`). Under
-> `ImportMode::Strict`, Baozi intentionally rejects those quirks. If your host accepts
-> user-supplied `.vrm` avatars, import `.vrm` with `ImportMode::Lenient` (or fall back to
-> `Lenient` on strict failure) and inspect `report.diagnostics`.
+> **Real-world VRM 0.x caveat & severity tiers:** Community VRM 0.x files frequently contain
+> minor legacy schema quirks (such as `stiffness` instead of the VRM 0.x typo `stiffiness`,
+> `*UsageName` instead of `*UssageName`, or out-of-range `dragForce`). Under
+> `ImportMode::Strict`, Baozi rejects spec violations (`stiffness`, out-of-range fields, bad
+> indices). If your host accepts user-supplied `.vrm` avatars, import `.vrm` with
+> `ImportMode::Lenient` (or fall back to `Lenient` on strict failure) and filter
+> `report.diagnostics` by `Severity`:
+>
+> - **`Severity::Info` (`"gltf-vrm0.exporter-quirk"`)**: Known lossless historical exporter
+>   spelling aliases (`stiffness` for `stiffiness`, `*UsageName` for `*UssageName`) — safe to
+>   accept silently (`!report.has_warnings() && !report.has_errors()`).
+> - **`Severity::Warning` (`"gltf-vrm0"`, `"gltf-vrm0-material"`, `"gltf-vrm-hybrid"`)**:
+>   Recoverable parameter clamps, unknown legacy enum strings, trailing `materialProperties` rows,
+>   or hybrid VRM 0.x + 1.0 files — accept with a warning log.
+> - **`Severity::Error` (`"gltf-vrm0"`, `"gltf-vrm0-material"`)**: Real data corruption (dangling
+>   node/mesh/morph/texture/collider indices, `NaN`/`Inf` floats, or malformed `materialProperties`
+>   JSON entries dropped in `Lenient` mode) — reject or flag via `report.has_errors()`.
 
 > **Error recovery:** If `Pipeline::run` / `run_with` returns an error mid-pipeline, the scene
 > may contain partial edits. Discard or reload the scene instead of continuing to consume it.
@@ -445,10 +456,26 @@ for material in &scene.materials {
   `material_source_index`, and `animation_source_index` return `Option<u32>`.
 - **glTF unique animation name**: `unique_animation_name` returns `Option<&str>` (a name, not
   an ordinal).
-- **Always handle `None` gracefully** (or capture source mappings before postprocessing):
+- **Always handle `None` gracefully — or query `ImportReport::mesh_origin_source_index` / `ArenaRemap`:**
   - `NormalizeVrm` appends synthesized `_vrm_tail` nodes with `source_index = None`.
   - `ReorderSkinPalette` clears `source_index = None` on **both** the original and cloned
-    `LogicalMesh` when splitting a shared mesh across incompatible skin remaps.
+    `LogicalMesh` when splitting a shared mesh across incompatible skin remaps (consistent with
+    `PreTransformVertices` and `SplitByBoneCount`), so `LogicalMesh::source_index` remains a
+    strict 1-to-1 glTF ordinal.
+  - To recover stable pre-conditioning mesh provenance **without taking a manual pre-pipeline
+    snapshot**:
+    - Use `report.mesh_origin_source_index(mesh_id)` (on `ImportReport`, works automatically
+      with `Importer::with_postprocess(pipeline)`) to get the original glTF mesh ordinal even
+      after splits.
+    - Use `report.postprocess_remap` (or `PassContext::with_arena_remap(&scene)`):
+      - `remap.mesh_origin(current)` → unique pre-pipeline `MeshId` (returns `None` for
+        multi-origin merges or newly synthesized meshes).
+      - `remap.mesh_origin_source_index(current)` → pre-pipeline `source_index`.
+      - `remap.meshes_from(original)` → deterministic ascending `MeshId` iterator over all
+        variants derived from `original` (so split variants can be disambiguated deterministically
+        by variant rank or bound skin).
+    - When invoking `ReorderSkinPalette` standalone, `ReorderSkinPalette::run_with_report`
+      directly returns `report.mesh_splits` (`original_mesh`, `origin_source_index`, `meshes`).
   - `SplitAnimationClips` creates derived clips with `source_index = None` and
     `unique_source_name = None`.
   - Non-glTF formats always have `source_index = None`.

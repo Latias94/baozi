@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 
 use baozi_core::NodeId;
-use baozi_import::{ImportContext, ImportError, ImportMode};
+use baozi_import::{ImportContext, ImportError};
 use serde::Deserialize;
 
-use super::{RawVec3, report, sentinel_index, sentinel_index_vec};
+use super::{
+    RawVec3, report_corruption, report_quirk, report_warning, sentinel_index, sentinel_index_vec,
+};
 use crate::schema::{Document, id};
 use crate::vrm::{
     VrmCollider, VrmColliderGroup, VrmColliderShape, VrmSphere, VrmSpring, VrmSpringBone,
@@ -67,7 +69,7 @@ pub(super) fn convert_secondary_animation(
             continue;
         };
         if node_index >= doc.nodes.len() {
-            report(
+            report_corruption(
                 ctx,
                 format!("VRM colliderGroup {group_idx} node {node_index} is out of range"),
             )?;
@@ -81,16 +83,22 @@ pub(super) fn convert_secondary_animation(
                 .and_then(RawVec3::to_array)
                 .unwrap_or([0.0; 3]);
             let radius = raw_collider.radius.unwrap_or(0.0);
-            if !radius.is_finite() || radius < 0.0 {
-                report(
+            if !radius.is_finite() {
+                report_corruption(
                     ctx,
                     format!(
                         "VRM colliderGroup {group_idx} radius {radius} must be finite and nonnegative"
                     ),
                 )?;
-                if !radius.is_finite() {
-                    continue;
-                }
+                continue;
+            }
+            if radius < 0.0 {
+                report_warning(
+                    ctx,
+                    format!(
+                        "VRM colliderGroup {group_idx} radius {radius} must be finite and nonnegative"
+                    ),
+                )?;
             }
             let mut sphere = VrmSphere::default();
             sphere.offset = offset;
@@ -117,11 +125,12 @@ pub(super) fn convert_secondary_animation(
         let stiffness_raw = match (group.stiffiness, group.stiffness) {
             (Some(v), _) => v,
             (None, Some(v)) => {
-                if ctx.mode() == ImportMode::Strict {
-                    return Err(ImportError::invalid_data(format!(
+                report_quirk(
+                    ctx,
+                    format!(
                         "VRM boneGroup {bg_idx} uses 'stiffness' instead of VRM 0.x 'stiffiness'"
-                    )));
-                }
+                    ),
+                )?;
                 v
             }
             (None, None) => 1.0,
@@ -140,8 +149,13 @@ pub(super) fn convert_secondary_animation(
             .and_then(RawVec3::to_array)
             .unwrap_or([0.0, -1.0, 0.0]);
         let drag_raw = group.drag_force.unwrap_or(0.4);
-        if !drag_raw.is_finite() || !(0.0..=1.0).contains(&drag_raw) {
-            report(
+        if !drag_raw.is_finite() {
+            report_corruption(
+                ctx,
+                format!("VRM boneGroup {bg_idx} dragForce {drag_raw} must be in [0, 1]"),
+            )?;
+        } else if !(0.0..=1.0).contains(&drag_raw) {
+            report_warning(
                 ctx,
                 format!("VRM boneGroup {bg_idx} dragForce {drag_raw} must be in [0, 1]"),
             )?;
@@ -161,7 +175,7 @@ pub(super) fn convert_secondary_animation(
 
         let center = if let Some(center_idx) = group.center {
             if center_idx >= doc.nodes.len() {
-                report(
+                report_corruption(
                     ctx,
                     format!("VRM boneGroup {bg_idx} center node {center_idx} is out of range"),
                 )?;
@@ -179,7 +193,7 @@ pub(super) fn convert_secondary_animation(
                 Some(Some(mapped)) => mapped_groups.push(mapped),
                 Some(None) => {}
                 None => {
-                    report(
+                    report_corruption(
                         ctx,
                         format!("VRM boneGroup {bg_idx} colliderGroup {raw_cg} is out of range"),
                     )?;
@@ -190,7 +204,7 @@ pub(super) fn convert_secondary_animation(
         for root in group.bones.into_iter().flatten() {
             ctx.check_cancelled()?;
             if root >= doc.nodes.len() {
-                report(
+                report_corruption(
                     ctx,
                     format!("VRM boneGroup {bg_idx} bone node {root} is out of range"),
                 )?;
@@ -229,17 +243,20 @@ fn checked_nonneg(
     field: &str,
     ctx: &mut ImportContext<'_>,
 ) -> Result<f32, ImportError> {
-    if !raw.is_finite() || raw < 0.0 {
-        report(
+    if !raw.is_finite() {
+        report_corruption(
+            ctx,
+            format!("VRM boneGroup {group_idx} {field} {raw} must be finite and nonnegative"),
+        )?;
+        return Ok(fallback);
+    }
+    if raw < 0.0 {
+        report_warning(
             ctx,
             format!("VRM boneGroup {group_idx} {field} {raw} must be finite and nonnegative"),
         )?;
     }
-    Ok(if raw.is_finite() {
-        raw.max(0.0)
-    } else {
-        fallback
-    })
+    Ok(raw.max(0.0))
 }
 
 fn collect_bone_chains(

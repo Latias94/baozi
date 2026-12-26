@@ -611,4 +611,97 @@ fn vrm0_hybrid_and_lenient_real_world_quirks() {
             .stiffness,
         2.0
     );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "gltf-vrm0.exporter-quirk"
+                && d.severity == baozi_import::Severity::Info),
+        "expected Info exporter-quirk diagnostic for legacy stiffness spelling: {:?}",
+        report.diagnostics
+    );
+    assert!(!report.has_warnings());
+    assert!(!report.has_errors());
+}
+
+#[test]
+fn vrm0_stratifies_exporter_quirks_warnings_and_corruption_by_severity() {
+    use baozi_import::Severity;
+
+    // 1. Known lossless legacy exporter spelling aliases -> Severity::Info (`gltf-vrm0.exporter-quirk`).
+    let mut alias_doc = vrm0_document();
+    let meta = alias_doc["extensions"]["VRM"]["meta"]
+        .as_object_mut()
+        .unwrap();
+    meta.remove("violentUssageName");
+    meta.insert("violentUsageName".into(), json!("Disallow"));
+    meta.remove("sexualUssageName");
+    meta.insert("sexualUsageName".into(), json!("Allow"));
+    meta.remove("commercialUssageName");
+    meta.insert("commercialUsageName".into(), json!("Allow"));
+    alias_doc["extensions"]["VRM"]["secondaryAnimation"]["boneGroups"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("stiffiness");
+    alias_doc["extensions"]["VRM"]["secondaryAnimation"]["boneGroups"][0]["stiffness"] = json!(1.5);
+
+    let alias_report = read(ImportMode::Lenient, &alias_doc).unwrap();
+    assert!(!alias_report.has_errors(), "{:?}", alias_report.diagnostics);
+    assert!(
+        !alias_report.has_warnings(),
+        "{:?}",
+        alias_report.diagnostics
+    );
+    let quirk_count = alias_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "gltf-vrm0.exporter-quirk" && d.severity == Severity::Info)
+        .count();
+    assert_eq!(quirk_count, 4, "{:?}", alias_report.diagnostics);
+
+    // 2. Recoverable parameter clamp / unknown enum -> Severity::Warning (no Severity::Error).
+    let mut warn_doc = vrm0_document();
+    warn_doc["extensions"]["VRM"]["secondaryAnimation"]["boneGroups"][0]["dragForce"] = json!(1.5);
+    warn_doc["extensions"]["VRM"]["meta"]["licenseName"] = json!("Custom_Legacy_License");
+    let warn_report = read(ImportMode::Lenient, &warn_doc).unwrap();
+    assert!(warn_report.has_warnings(), "{:?}", warn_report.diagnostics);
+    assert!(!warn_report.has_errors(), "{:?}", warn_report.diagnostics);
+    assert!(
+        warn_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "gltf-vrm0")
+            .all(|d| d.severity == Severity::Warning)
+    );
+
+    // 3. Real data corruption (out-of-range node index & malformed materialProperties entry) -> Severity::Error.
+    let mut corrupt_node_doc = vrm0_document();
+    corrupt_node_doc["extensions"]["VRM"]["secondaryAnimation"]["boneGroups"][0]["bones"] =
+        json!([999]);
+    let corrupt_node_report = read(ImportMode::Lenient, &corrupt_node_doc).unwrap();
+    assert!(
+        corrupt_node_report.has_errors(),
+        "{:?}",
+        corrupt_node_report.diagnostics
+    );
+    assert!(corrupt_node_report.diagnostics.iter().any(|d| {
+        d.code == "gltf-vrm0"
+            && d.severity == Severity::Error
+            && d.message.contains("bone node 999")
+    }));
+
+    let mut corrupt_mat_doc = vrm0_document();
+    corrupt_mat_doc["extensions"]["VRM"]["materialProperties"][0]["textureProperties"]["_MainTex"] =
+        json!(99);
+    let corrupt_mat_report = read(ImportMode::Lenient, &corrupt_mat_doc).unwrap();
+    assert!(
+        corrupt_mat_report.has_errors(),
+        "{:?}",
+        corrupt_mat_report.diagnostics
+    );
+    assert!(corrupt_mat_report.diagnostics.iter().any(|d| {
+        d.code == "gltf-vrm0-material"
+            && d.severity == Severity::Error
+            && d.message.contains("texture")
+    }));
 }

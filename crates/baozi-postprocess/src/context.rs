@@ -199,15 +199,22 @@ pub type PostProcessProgressCallback<'a> = dyn Fn(PostProcessProgress<'_>) + Sen
 
 /// Maps captured scene IDs through recorded arena edits.
 ///
-/// Queries return `None` for an unchanged arena or an ID outside the captured input.
-/// `Some(None)` means the original entry was removed. `Some(Some(id))` gives the current ID.
-/// Multiple original IDs can map to the same entry after a merge.
+/// Forward compaction queries (`node`, `mesh`, `material`, `image`) return `None` for an unchanged
+/// arena or an ID outside the captured input. `Some(None)` means the original entry was removed.
+/// `Some(Some(id))` gives the current ID. Multiple original IDs can map to the same entry after a
+/// merge.
+///
+/// Mesh provenance queries (`mesh_origin`, `mesh_origin_source_index`, `meshes_from`) additionally
+/// track 1-to-many mesh splits across passes such as [`crate::ReorderSkinPalette`],
+/// [`crate::PreTransformVertices`], [`crate::SplitByBoneCount`], and [`crate::ProjectMultiviewPass`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArenaRemap {
     nodes: ArenaMap<NodeId>,
     meshes: ArenaMap<MeshId>,
     materials: ArenaMap<MaterialId>,
     images: ArenaMap<ImageId>,
+    input_mesh_source_indices: Vec<Option<u32>>,
+    mesh_origins: Option<Vec<Option<MeshId>>>,
 }
 
 impl ArenaRemap {
@@ -219,6 +226,44 @@ impl ArenaRemap {
     /// Looks up an original mesh ID.
     pub fn mesh(&self, original: MeshId) -> Option<Option<MeshId>> {
         self.meshes.get(original)
+    }
+
+    /// Returns the single original mesh ID captured before post-processing that `current`
+    /// originated from, following compactions and 1-to-many splits.
+    ///
+    /// Returns `None` if `current` was merged from multiple distinct original meshes, synthesized
+    /// without an original mesh, or is outside the tracked arena.
+    pub fn mesh_origin(&self, current: MeshId) -> Option<MeshId> {
+        self.resolve_mesh_origin(current)
+    }
+
+    /// Returns the glTF [`baozi_core::LogicalMesh::source_index`] captured for
+    /// [`Self::mesh_origin`]`(current)`.
+    ///
+    /// Preserves source-ordinal provenance even when a splitting pass clears `source_index` on
+    /// cloned variants.
+    pub fn mesh_origin_source_index(&self, current: MeshId) -> Option<u32> {
+        let origin = self.mesh_origin(current)?;
+        self.input_mesh_source_indices
+            .get(origin.index())
+            .copied()
+            .flatten()
+    }
+
+    /// Iterates over all current mesh IDs whose unique origin is `original`, in ascending ID order.
+    ///
+    /// Yields one ID for an unsplit surviving mesh, multiple IDs when `original` was split across
+    /// passes, and zero IDs when `original` was removed, merged with another original mesh, or
+    /// lies outside the captured input.
+    pub fn meshes_from(&self, original: MeshId) -> impl Iterator<Item = MeshId> + '_ {
+        let len = match &self.mesh_origins {
+            Some(origins) => origins.len(),
+            None => self.input_mesh_source_indices.len(),
+        };
+        (0..len).filter_map(move |index| {
+            let id = MeshId(u32::try_from(index).ok()?);
+            (self.resolve_mesh_origin(id) == Some(original)).then_some(id)
+        })
     }
 
     /// Looks up an original material ID.
@@ -251,7 +296,65 @@ impl ArenaRemap {
             meshes: ArenaMap::new(scene.meshes.len()),
             materials: ArenaMap::new(scene.materials.len()),
             images: ArenaMap::new(scene.images.len()),
+            input_mesh_source_indices: scene.meshes.iter().map(|mesh| mesh.source_index).collect(),
+            mesh_origins: None,
         }
+    }
+
+    fn resolve_mesh_origin(&self, id: MeshId) -> Option<MeshId> {
+        match &self.mesh_origins {
+            Some(origins) => origins.get(id.index()).copied().flatten(),
+            None => (id.index() < self.input_mesh_source_indices.len()).then_some(id),
+        }
+    }
+
+    fn compose_mesh_origins(&mut self, next_origins: Vec<Option<MeshId>>) {
+        let resolved = next_origins
+            .into_iter()
+            .map(|prev| prev.and_then(|id| self.resolve_mesh_origin(id)))
+            .collect();
+        self.mesh_origins = Some(resolved);
+    }
+
+    fn compose_meshes_compaction(&mut self, next: Vec<Option<MeshId>>) {
+        #[derive(Clone, Copy)]
+        enum Origin {
+            Unseen,
+            Unique(MeshId),
+            Ambiguous,
+        }
+        let out_len = next
+            .iter()
+            .flatten()
+            .map(|id| id.index() + 1)
+            .max()
+            .unwrap_or(0);
+        let mut acc = vec![Origin::Unseen; out_len];
+        for (old_idx, slot) in next.iter().enumerate() {
+            let Some(new_id) = *slot else {
+                continue;
+            };
+            let origin = u32::try_from(old_idx)
+                .ok()
+                .and_then(|i| self.resolve_mesh_origin(MeshId(i)));
+            let entry = &mut acc[new_id.index()];
+            *entry = match (*entry, origin) {
+                (Origin::Unseen, Some(orig)) => Origin::Unique(orig),
+                (Origin::Unique(existing), Some(orig)) if existing == orig => {
+                    Origin::Unique(existing)
+                }
+                _ => Origin::Ambiguous,
+            };
+        }
+        self.mesh_origins = Some(
+            acc.into_iter()
+                .map(|origin| match origin {
+                    Origin::Unique(id) => Some(id),
+                    Origin::Unseen | Origin::Ambiguous => None,
+                })
+                .collect(),
+        );
+        self.meshes.compose(next);
     }
 }
 
@@ -300,6 +403,10 @@ pub enum ArenaEdit {
     Nodes(Vec<Option<NodeId>>),
     /// New IDs for entries in `Scene::meshes`.
     Meshes(Vec<Option<MeshId>>),
+    /// Single pre-edit origin for each post-edit entry in `Scene::meshes` after a pass splits,
+    /// clones, or replaces meshes. Include one slot per post-edit `MeshId`; use `None` for
+    /// synthesized meshes or meshes merged from multiple distinct origins.
+    MeshOrigins(Vec<Option<MeshId>>),
     /// New IDs for entries in `Scene::materials`.
     Materials(Vec<Option<MaterialId>>),
     /// New IDs for entries in `Scene::images`.
@@ -425,10 +532,24 @@ impl<'a> PassContext<'a> {
         if let Some(remap) = &mut self.arena_remap {
             match edit {
                 ArenaEdit::Nodes(next) => remap.nodes.compose(next),
-                ArenaEdit::Meshes(next) => remap.meshes.compose(next),
+                ArenaEdit::Meshes(next) => remap.compose_meshes_compaction(next),
+                ArenaEdit::MeshOrigins(next_origins) => remap.compose_mesh_origins(next_origins),
                 ArenaEdit::Materials(next) => remap.materials.compose(next),
                 ArenaEdit::Images(next) => remap.images.compose(next),
             }
+        }
+    }
+
+    /// Atomically records both a forward mesh compaction map and explicit post-edit mesh origins
+    /// (for passes that simultaneously merge and split placements, such as material batching).
+    pub(crate) fn record_mesh_compaction_with_origins(
+        &mut self,
+        aliases: Vec<Option<MeshId>>,
+        post_origins: Vec<Option<MeshId>>,
+    ) {
+        if let Some(remap) = &mut self.arena_remap {
+            remap.compose_mesh_origins(post_origins);
+            remap.meshes.compose(aliases);
         }
     }
 

@@ -446,3 +446,183 @@ fn parallel_geometry_workers_preserve_the_caller_remap() {
     assert_eq!(parallel, serial);
     assert_eq!(Some(remap), serial_ctx.arena_remap());
 }
+
+#[test]
+fn reorder_skin_palette_reports_splits_and_records_arena_mesh_origins() {
+    use baozi_core::{InfluenceRows, Skin};
+    use baozi_postprocess::{IntermediateJointPolicy, OptimizeMeshes, ReorderSkinPalette};
+
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    let child = scene.add_child_node(root, translated_node(1.0)).unwrap();
+    let other_root = scene.add_root_node(Node::new());
+
+    // Skin 0: already parent < child [root, child].
+    let skin0 = scene.add_skin(Skin::new(
+        vec![root, child],
+        vec![Mat4::IDENTITY, Mat4::IDENTITY],
+    ));
+    // Skin 1: reversed [child, root], so slot 0 and slot 1 swap after DFS reorder.
+    let skin1 = scene.add_skin(Skin::new(
+        vec![child, root],
+        vec![Mat4::IDENTITY, Mat4::IDENTITY],
+    ));
+
+    let mut prim = triangle(0.0);
+    prim.influences = Some(InfluenceRows::new(
+        vec![0, 2, 4, 6],
+        vec![0, 1, 0, 1, 0, 1],
+        vec![0.75, 0.25, 0.75, 0.25, 0.75, 0.25],
+    ));
+    let mut shared = LogicalMesh::new(vec![prim]);
+    shared.source_index = Some(4);
+    let shared_mesh = scene.add_mesh(shared);
+
+    let mut unplaced = LogicalMesh::new(vec![triangle(10.0)]);
+    unplaced.source_index = Some(9);
+    let unplaced_mesh = scene.add_mesh(unplaced);
+
+    let inst0 = scene.add_mesh_instance(root, shared_mesh).unwrap();
+    scene[inst0].skin = Some(skin0);
+    let inst1 = scene.add_mesh_instance(other_root, shared_mesh).unwrap();
+    scene[inst1].skin = Some(skin1);
+
+    let mut ctx = PassContext::default().with_arena_remap(&scene);
+    let report = ReorderSkinPalette::default()
+        .with_intermediates(IntermediateJointPolicy::Preserve)
+        .run_with_report(&mut scene, &mut ctx)
+        .unwrap();
+
+    assert_eq!(report.stats.skins_reordered, 1);
+    assert_eq!(report.stats.meshes_cloned, 1);
+    let cloned_mesh = scene[inst1].mesh;
+    assert_eq!(scene[inst0].mesh, shared_mesh);
+    assert_ne!(cloned_mesh, shared_mesh);
+    // Strict 1:1 glTF ordinal is cleared on both variants.
+    assert_eq!(scene[shared_mesh].source_index, None);
+    assert_eq!(scene[cloned_mesh].source_index, None);
+
+    // Direct run_with_report split mapping.
+    assert_eq!(report.mesh_splits.len(), 1);
+    let split = &report.mesh_splits[0];
+    assert_eq!(split.original_mesh, shared_mesh);
+    assert_eq!(split.origin_source_index, Some(4));
+    assert_eq!(split.meshes, vec![shared_mesh, cloned_mesh]);
+
+    // ArenaRemap tracks both variants back to original mesh + glTF ordinal.
+    let remap = ctx.arena_remap().unwrap();
+    assert_eq!(remap.mesh_origin(shared_mesh), Some(shared_mesh));
+    assert_eq!(remap.mesh_origin(cloned_mesh), Some(shared_mesh));
+    assert_eq!(remap.mesh_origin_source_index(shared_mesh), Some(4));
+    assert_eq!(remap.mesh_origin_source_index(cloned_mesh), Some(4));
+    assert_eq!(
+        remap.meshes_from(shared_mesh).collect::<Vec<_>>(),
+        vec![shared_mesh, cloned_mesh]
+    );
+    assert_eq!(remap.mesh_origin(unplaced_mesh), Some(unplaced_mesh));
+    assert_eq!(remap.mesh_origin_source_index(unplaced_mesh), Some(9));
+    assert_eq!(
+        remap.meshes_from(unplaced_mesh).collect::<Vec<_>>(),
+        vec![unplaced_mesh]
+    );
+    assert_eq!(remap.mesh_origin(MeshId(99)), None);
+    assert_eq!(remap.mesh_origin_source_index(MeshId(99)), None);
+
+    // A follow-up compaction/merge composes cleanly with mesh_origin.
+    let extra_a = scene.add_mesh(LogicalMesh::new(vec![triangle(20.0)]));
+    let extra_b = scene.add_mesh(LogicalMesh::new(vec![triangle(30.0)]));
+    scene.add_mesh_instance(other_root, extra_a).unwrap();
+    scene.add_mesh_instance(other_root, extra_b).unwrap();
+    OptimizeMeshes::default().run(&mut scene, &mut ctx).unwrap();
+    let remap = ctx.arena_remap().unwrap();
+    let new_m0 = scene[inst0].mesh;
+    let new_m1 = scene[inst1].mesh;
+    assert_eq!(remap.mesh_origin(new_m0), Some(shared_mesh));
+    assert_eq!(remap.mesh_origin(new_m1), Some(shared_mesh));
+    assert_eq!(remap.mesh_origin_source_index(new_m0), Some(4));
+    assert_eq!(remap.mesh_origin_source_index(new_m1), Some(4));
+    assert_eq!(
+        remap.meshes_from(shared_mesh).collect::<Vec<_>>(),
+        vec![new_m0, new_m1]
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
+fn pretransform_and_split_by_bone_count_record_mesh_origin_lineage() {
+    use baozi_core::{InfluenceRows, Skin};
+    use baozi_postprocess::SplitByBoneCount;
+
+    // PreTransformVertices splits a shared mesh with source_index = Some(7).
+    let mut scene = Scene::new();
+    let mut mesh = LogicalMesh::new(vec![triangle(0.0)]);
+    mesh.source_index = Some(7);
+    let original = scene.add_mesh(mesh);
+    let mut pinned = translated_node(2.0);
+    pin(&mut pinned.metadata);
+    let pinned_node = scene.add_root_node(pinned);
+    let free_node = scene.add_root_node(translated_node(5.0));
+    let inst_pinned = scene.add_mesh_instance(pinned_node, original).unwrap();
+    let inst_free = scene.add_mesh_instance(free_node, original).unwrap();
+
+    let mut ctx = PassContext::default().with_arena_remap(&scene);
+    PreTransformVertices.run(&mut scene, &mut ctx).unwrap();
+    let baked = scene[inst_free].mesh;
+    assert_ne!(baked, original);
+    assert_eq!(scene[original].source_index, None);
+    assert_eq!(scene[baked].source_index, None);
+    let remap = ctx.arena_remap().unwrap();
+    assert_eq!(remap.mesh(original), None);
+    assert_eq!(remap.mesh_origin(scene[inst_pinned].mesh), Some(original));
+    assert_eq!(remap.mesh_origin(baked), Some(original));
+    assert_eq!(remap.mesh_origin_source_index(original), Some(7));
+    assert_eq!(remap.mesh_origin_source_index(baked), Some(7));
+    assert_eq!(
+        remap.meshes_from(original).collect::<Vec<_>>(),
+        vec![original, baked]
+    );
+
+    // SplitByBoneCount splits one skinned mesh into multiple chunks, preserving origin_source_index.
+    let mut skel = Scene::new();
+    let j0 = skel.add_root_node(Node::new());
+    let j1 = skel.add_child_node(j0, translated_node(1.0)).unwrap();
+    let j2 = skel.add_child_node(j1, translated_node(1.0)).unwrap();
+    let skin = skel.add_skin(Skin::new(vec![j0, j1, j2], vec![Mat4::IDENTITY; 3]));
+    let mut prim = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ]
+        .into(),
+    );
+    prim.influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3, 4, 5, 6],
+        vec![0, 1, 0, 2, 2, 2],
+        vec![1.0; 6],
+    ));
+    let mut skinned_mesh = LogicalMesh::new(vec![prim]);
+    skinned_mesh.source_index = Some(11);
+    let skinned_id = skel.add_mesh(skinned_mesh);
+    let inst = skel.add_mesh_instance(j0, skinned_id).unwrap();
+    skel[inst].skin = Some(skin);
+
+    let mut skel_ctx = PassContext::default().with_arena_remap(&skel);
+    SplitByBoneCount::default()
+        .with_max_bones(2)
+        .run(&mut skel, &mut skel_ctx)
+        .unwrap();
+    assert!(skel.meshes.len() >= 2);
+    let skel_remap = skel_ctx.arena_remap().unwrap();
+    let derived: Vec<MeshId> = skel_remap.meshes_from(skinned_id).collect();
+    assert_eq!(derived.len(), skel.meshes.len());
+    for mesh_id in derived {
+        assert_eq!(skel_remap.mesh_origin(mesh_id), Some(skinned_id));
+        assert_eq!(skel_remap.mesh_origin_source_index(mesh_id), Some(11));
+    }
+    skel.validate().unwrap();
+}

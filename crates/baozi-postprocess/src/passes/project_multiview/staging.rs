@@ -12,7 +12,7 @@ use super::uv::{Atlas, PackedFace};
 use super::{clone_budget, normal};
 
 pub(super) struct MeshEdits<'a> {
-    meshes: Buffer<'a, (MeshId, LogicalMesh)>,
+    meshes: Buffer<'a, (MeshId, MeshId, LogicalMesh)>,
     placement_meshes: Buffer<'a, Option<(MeshId, usize)>>,
     materials: Buffer<'a, Material>,
     extra_meshes: usize,
@@ -110,7 +110,7 @@ impl<'a> MeshEdits<'a> {
                 placement.mesh
             };
             placement_meshes[index] = Some((id, meshes.len()));
-            meshes.push((id, mesh))?;
+            meshes.push((id, placement.mesh, mesh))?;
         }
         Ok(Self {
             meshes,
@@ -126,7 +126,7 @@ impl<'a> MeshEdits<'a> {
 
     pub fn primitive(&self, draw: &Draw) -> &Primitive {
         let (_, index) = self.placement_meshes[draw.placement].expect("projected placement staged");
-        &self.meshes[index].1.primitives[draw.primitive]
+        &self.meshes[index].2.primitives[draw.primitive]
     }
 }
 
@@ -320,7 +320,7 @@ pub(super) fn commit(
     meshes: MeshEdits<'_>,
     resources: Vec<(Image, Texture)>,
     work: &Work<'_, '_>,
-) -> Result<(), PostProcessError> {
+) -> Result<Option<Vec<Option<MeshId>>>, PostProcessError> {
     let attach = Attachments::prepare(scene, geometry, &meshes, work)?;
     let nodes = reserve_arena(&scene.nodes, attach.nodes.len(), work)?;
     let instances = reserve_arena(&scene.mesh_instances, attach.extra_instances, work)?;
@@ -328,6 +328,18 @@ pub(super) fn commit(
     let materials = reserve_arena(&scene.materials, meshes.materials.len(), work)?;
     let textures = reserve_arena(&scene.textures, resources.len(), work)?;
     let images = reserve_arena(&scene.images, resources.len(), work)?;
+    let mut mesh_origins = if work.context.arena_remap().is_some() && meshes.extra_meshes > 0 {
+        let total = add(scene.meshes.len(), meshes.extra_meshes)?;
+        let mut origins = Vec::new();
+        origins.try_reserve_exact(total)?;
+        for index in 0..scene.meshes.len() {
+            origins.push(Some(arena_id(index, 0)?));
+        }
+        origins.resize(total, None);
+        Some(origins)
+    } else {
+        None
+    };
     work.context.report_subprogress("project_multiview", 0.99)?;
     work.context.check_cancelled()?;
 
@@ -337,7 +349,10 @@ pub(super) fn commit(
     move_arena(&mut scene.materials, materials);
     move_arena(&mut scene.textures, textures);
     move_arena(&mut scene.images, images);
-    for (id, mesh) in meshes.meshes.into_retained() {
+    for (id, origin, mesh) in meshes.meshes.into_retained() {
+        if let Some(origins) = &mut mesh_origins {
+            origins[id.index()] = Some(origin);
+        }
         if id.index() == scene.meshes.len() {
             scene.meshes.push(mesh);
         } else {
@@ -364,7 +379,7 @@ pub(super) fn commit(
         scene.images.push(image);
         scene.textures.push(texture);
     }
-    Ok(())
+    Ok(mesh_origins)
 }
 
 fn reserve_arena<'a, T>(

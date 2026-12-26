@@ -77,7 +77,10 @@ pub use project_multiview::{
     ProjectionView,
 };
 pub use redundant_materials::RemoveRedundantMaterials;
-pub use reorder_skin::{IntermediateJointPolicy, ReorderSkinPalette, ReorderSkinPaletteStats};
+pub use reorder_skin::{
+    IntermediateJointPolicy, ReorderSkinMeshSplit, ReorderSkinPalette, ReorderSkinPaletteReport,
+    ReorderSkinPaletteStats,
+};
 pub use sanitize::{
     RemoveDegenerates, RemoveDegeneratesStats, SanitizeInvalidData, SanitizeInvalidDataStats,
 };

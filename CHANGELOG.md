@@ -9,6 +9,30 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+### Added
+
+- **Post-process mesh split and origin provenance (`baozi-postprocess`, `baozi`):**
+  - Added `ArenaEdit::MeshOrigins`, `ArenaRemap::mesh_origin`,
+    `ArenaRemap::mesh_origin_source_index`, `ArenaRemap::meshes_from`, and
+    `ImportReport::mesh_origin_source_index` to preserve bidirectional old-to-new mesh split
+    lineage and pre-conditioning glTF `source_index` provenance across `ReorderSkinPalette`,
+    `PreTransformVertices`, `NormalizeScene`, `SplitByBoneCount`, `ProjectMultiviewPass`,
+    `OptimizeMeshes`, and `BatchMaterials` without relaxing `LogicalMesh::source_index`'s 1-to-1
+    contract.
+  - Added `ReorderSkinPalette::run_with_report`, `ReorderSkinPaletteReport`, and
+    `ReorderSkinMeshSplit` for standalone callers needing direct old-to-new split mappings.
+
+### Changed
+
+- **VRM 0.x diagnostic severity stratification (`baozi-format-gltf`):**
+  - Stratified VRM 0.x import diagnostics across `Severity::Info` (`"gltf-vrm0.exporter-quirk"`
+    for known lossless legacy spelling aliases such as `stiffness` and `*UsageName`),
+    `Severity::Warning` (recoverable clamped finite parameters, unknown legacy enum strings, and
+    trailing `materialProperties` rows), and `Severity::Error` (real data corruption in `Lenient`
+    mode such as out-of-range indices, non-finite floats, and malformed `materialProperties` JSON
+    entries), enabling hosts to distinguish benign legacy exporter quirks from corrupted assets
+    via `ImportReport::has_errors()` / `has_warnings()` without parsing diagnostic text.
+
 ## [0.3.1] - 2026-12-25
 
 Lockstep `0.3.1` specification-conformance and SpringBone solver patch release across the 24

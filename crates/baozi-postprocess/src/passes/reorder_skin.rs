@@ -4,7 +4,7 @@ use baozi_core::{Mat4, MeshId, NodeId, Scene, Skin};
 
 use super::scene_references::has_blocking_geometry_pointer;
 use super::topology::checkpoint;
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{ArenaEdit, PassContext, PostProcessError, PostProcessPass};
 
 const NAME: &str = "reorder_skin_palette";
 
@@ -34,6 +34,32 @@ pub struct ReorderSkinPaletteStats {
     pub meshes_cloned: usize,
 }
 
+/// Old-to-new lineage for one shared [`baozi_core::LogicalMesh`] cloned by
+/// [`ReorderSkinPalette`] when bound skins require diverging joint remappings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReorderSkinMeshSplit {
+    /// Original mesh ID retained for the first remapping group.
+    pub original_mesh: MeshId,
+    /// Pre-pass [`baozi_core::LogicalMesh::source_index`] of `original_mesh`, captured before
+    /// splitting cleared `source_index` on the resulting variants.
+    pub origin_source_index: Option<u32>,
+    /// All post-pass mesh IDs derived from `original_mesh` (`original_mesh` first, followed by
+    /// each appended clone in deterministic instance-encounter order).
+    pub meshes: Vec<MeshId>,
+}
+
+/// Detailed mutation summary and mesh-split lineage returned by
+/// [`ReorderSkinPalette::run_with_report`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReorderSkinPaletteReport {
+    /// Direct mutation counts.
+    pub stats: ReorderSkinPaletteStats,
+    /// Old-to-new mesh mapping for every shared logical mesh split by this pass.
+    pub mesh_splits: Vec<ReorderSkinMeshSplit>,
+}
+
 /// Reorders each skin's joint palette into deterministic DFS pre-order (`parent < child` and
 /// contiguous subtrees) and synchronously remaps skinned `InfluenceRows` joint indices.
 ///
@@ -61,10 +87,23 @@ impl ReorderSkinPalette {
         scene: &mut Scene,
         ctx: &mut PassContext<'_>,
     ) -> Result<ReorderSkinPaletteStats, PostProcessError> {
+        self.run_with_report(scene, ctx).map(|report| report.stats)
+    }
+
+    /// Reorders skin palettes and remaps influence rows, returning summary statistics and the
+    /// old-to-new lineage for every shared mesh cloned by diverging skin permutations.
+    ///
+    /// When `ctx` captures an [`crate::ArenaRemap`], mesh-split origins are also recorded into the
+    /// remap automatically.
+    pub fn run_with_report(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<ReorderSkinPaletteReport, PostProcessError> {
         ctx.check_cancelled()?;
-        let mut stats = ReorderSkinPaletteStats::default();
+        let mut report = ReorderSkinPaletteReport::default();
         if scene.skins.is_empty() {
-            return Ok(stats);
+            return Ok(report);
         }
 
         let worlds = scene.compute_world_transforms();
@@ -82,7 +121,7 @@ impl ReorderSkinPalette {
             )?);
         }
         if plans.iter().all(|plan| !plan.changed) {
-            return Ok(stats);
+            return Ok(report);
         }
 
         if has_blocking_geometry_pointer(scene, ctx)? {
@@ -90,7 +129,7 @@ impl ReorderSkinPalette {
                 NAME,
                 "opaque animation targets may reference skinned meshes or skin palettes; skipped skin palette reordering",
             );
-            return Ok(stats);
+            return Ok(report);
         }
 
         // Collect skinned instances grouped by MeshId without cloning full permutation vectors.
@@ -169,19 +208,40 @@ impl ReorderSkinPalette {
             if plan.changed {
                 skin.joints = plan.new_joints.clone();
                 skin.inverse_bind_matrices = plan.new_ibms.clone();
-                stats.skins_reordered += 1;
-                stats.intermediates_promoted += plan.promoted_count;
+                report.stats.skins_reordered += 1;
+                report.stats.intermediates_promoted += plan.promoted_count;
             }
         }
+
+        // Track pre-pass origins when arena remapping is active and any mesh splits.
+        let initial_mesh_count = scene.meshes.len();
+        let mut mesh_origins: Option<Vec<Option<MeshId>>> = None;
 
         // Apply InfluenceRows remaps (cloning shared LogicalMeshes only when used-slot maps diverge).
         for (mesh_id, groups) in mesh_groups {
             ctx.check_cancelled()?;
             let diverges = groups.len() > 1;
+            let origin_source_index = scene[mesh_id].source_index;
             let original = diverges.then(|| scene[mesh_id].clone());
-            if diverges {
+            let mut split_meshes = if diverges {
+                let mut list = Vec::new();
+                list.try_reserve_exact(groups.len())?;
+                list.push(mesh_id);
+                if ctx.arena_remap().is_some() && mesh_origins.is_none() {
+                    let mut origins = Vec::new();
+                    origins.try_reserve_exact(initial_mesh_count)?;
+                    for index in 0..initial_mesh_count {
+                        origins.push(Some(MeshId(u32::try_from(index).map_err(|_| {
+                            PostProcessError::invalid("mesh arena exceeds u32 IDs")
+                        })?)));
+                    }
+                    mesh_origins = Some(origins);
+                }
                 scene[mesh_id].source_index = None;
-            }
+                Some(list)
+            } else {
+                None
+            };
             for (group_idx, group) in groups.iter().enumerate() {
                 let perm = &plans[group.skin_idx].old_to_new;
                 let target_mesh = if group_idx == 0 {
@@ -198,10 +258,17 @@ impl ReorderSkinPalette {
                         })?);
                     scene.meshes.try_reserve(1)?;
                     scene.meshes.push(cloned);
+                    if let Some(origins) = &mut mesh_origins {
+                        origins.try_reserve(1)?;
+                        origins.push(Some(mesh_id));
+                    }
+                    if let Some(list) = &mut split_meshes {
+                        list.push(new_id);
+                    }
                     for &inst_idx in &group.instances {
                         scene.mesh_instances[inst_idx].mesh = new_id;
                     }
-                    stats.meshes_cloned += 1;
+                    report.stats.meshes_cloned += 1;
                     new_id
                 };
                 if is_identity_perm(perm) {
@@ -217,9 +284,21 @@ impl ReorderSkinPalette {
                     }
                 }
             }
+            if let Some(meshes) = split_meshes {
+                report.mesh_splits.try_reserve(1)?;
+                report.mesh_splits.push(ReorderSkinMeshSplit {
+                    original_mesh: mesh_id,
+                    origin_source_index,
+                    meshes,
+                });
+            }
         }
 
-        Ok(stats)
+        if let Some(origins) = mesh_origins {
+            ctx.record_arena_edit(ArenaEdit::MeshOrigins(origins));
+        }
+
+        Ok(report)
     }
 }
 

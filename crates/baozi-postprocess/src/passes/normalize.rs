@@ -342,7 +342,7 @@ fn bake_geometry(
     fit: Mat4,
     worlds: &WorldTransforms,
     unplaced: Vec<MeshId>,
-    ctx: &PassContext<'_>,
+    ctx: &mut PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     // A sole mesh instance can have all its placements baked together without mixing owners.
     let preserve_collision_owners = scene.mesh_instances.len() > 1 || !unplaced.is_empty();
@@ -460,7 +460,7 @@ impl BakeEdits {
         scene: &mut Scene,
         mut root: Node,
         root_id: NodeId,
-        ctx: &PassContext<'_>,
+        ctx: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         let mesh_ids = self.meshes.prepare_ids(scene, ctx)?;
         let mut instances = reserved(self.instances.len())?;
@@ -527,7 +527,7 @@ impl BakeEdits {
             instances.push(instance);
         }
         scene.mesh_instances = instances;
-        self.meshes.commit(scene, &mesh_ids);
+        self.meshes.commit(scene, &mesh_ids, ctx);
         wrap_roots(scene, root, roots);
         if baked_id != root_id {
             scene.nodes.push(baked_root);

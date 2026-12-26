@@ -3,7 +3,7 @@ use baozi_core::{
     ColorInterpretation, Image, ImageData, NormalMapHandedness, Scene, Texture, UvOrigin, Vec3,
 };
 
-use crate::{PassContext, PostProcessError};
+use crate::{ArenaEdit, PassContext, PostProcessError};
 
 use super::budget::{Buffer, Work, add, bytes, exhausted};
 use super::config::view_index;
@@ -74,9 +74,12 @@ pub(super) fn run(
     context.report_subprogress(PASS, 0.85)?;
     let resources = pixels.encode(scene, config.resolution() as usize, &work)?;
     let has_blend = geometry.has_blend;
-    staging::commit(scene, &geometry, staged, resources, &work)?;
+    let mesh_origins = staging::commit(scene, &geometry, staged, resources, &work)?;
     drop(geometry);
     drop(_input_pixels);
+    if let Some(origins) = mesh_origins {
+        context.record_arena_edit(ArenaEdit::MeshOrigins(origins));
+    }
     report_blend(context, has_blend);
     Ok(())
 }

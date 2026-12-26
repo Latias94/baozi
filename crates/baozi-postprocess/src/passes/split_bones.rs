@@ -13,7 +13,7 @@ use super::{
     topology::{checked_vertex, checkpoint, lower_strips_with_context, validate_topology},
     vertex_map::{Rows, VertexMap, VertexOrder, filled, reserved},
 };
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{ArenaEdit, PassContext, PostProcessError, PostProcessPass};
 
 /// Partitions skinned triangle draws into ordered groups with bounded joint palettes.
 /// Non-triangle draws keep their original palettes. Opaque animation targets can prevent
@@ -184,7 +184,27 @@ impl PostProcessPass for SplitByBoneCount {
                 context,
             )?)
         };
+        let prev_mesh_count = scene.meshes.len();
+        let mesh_origins = if context.arena_remap().is_some() {
+            let mut origins = Vec::new();
+            origins.try_reserve_exact(meshes.next)?;
+            for index in 0..prev_mesh_count {
+                origins.push(Some(MeshId(arena_index(index)?)));
+            }
+            origins.resize(meshes.next, None);
+            for (&source_mesh, parts) in &mesh_parts {
+                for &(part_id, _) in parts {
+                    origins[part_id.index()] = Some(source_mesh);
+                }
+            }
+            Some(origins)
+        } else {
+            None
+        };
         meshes.apply(&mut scene.meshes);
+        if let Some(origins) = mesh_origins {
+            context.record_arena_edit(ArenaEdit::MeshOrigins(origins));
+        }
         skins.apply(&mut scene.skins);
         instances.apply(&mut scene.mesh_instances);
         if let Some(mut order) = order {

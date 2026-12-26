@@ -1210,3 +1210,102 @@ fn vrm_extended_collider_plane_default_normal_is_plus_z_on_import_and_export() {
         [0.0, 1.0, 0.0]
     );
 }
+
+#[test]
+fn host_importer_with_postprocess_preserves_mesh_origin_source_index_across_skin_split() {
+    use baozi::scene::MeshId;
+    use base64::Engine as _;
+
+    // Minimal valid glTF with 1 shared skinned mesh (source_index = 0) bound to 2 skins
+    // whose DFS pre-orders diverge: skin 0 is [root=0, child=1], skin 1 is [child=1, root=0].
+    let mut bin = Vec::new();
+    // 0..36: 3 positions (VEC3 f32)
+    for v in [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for c in v {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    // 36..48: 3 JOINTS_0 (VEC4 u8) -> joint 0 and joint 1
+    for j in [[0_u8, 1, 0, 0]; 3] {
+        bin.extend_from_slice(&j);
+    }
+    // 48..96: 3 WEIGHTS_0 (VEC4 f32)
+    for w in [[0.6_f32, 0.4, 0.0, 0.0]; 3] {
+        for c in w {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    // 96..224: 2 identity MAT4 IBMs (128 bytes)
+    let id_mat: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    for _ in 0..2 {
+        for c in id_mat {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let data_uri = format!(
+        "data:application/octet-stream;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&bin)
+    );
+    let gltf = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, 2, 3] }],
+        "nodes": [
+            { "name": "Root", "children": [1] },
+            { "name": "Child", "translation": [0.0, 1.0, 0.0] },
+            { "name": "InstA", "mesh": 0, "skin": 0 },
+            { "name": "InstB", "mesh": 0, "skin": 1 }
+        ],
+        "skins": [
+            { "joints": [0, 1], "inverseBindMatrices": 3 },
+            { "joints": [1, 0], "inverseBindMatrices": 3 }
+        ],
+        "meshes": [{
+            "name": "SharedBody",
+            "primitives": [{
+                "attributes": { "POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2 }
+            }]
+        }],
+        "buffers": [{ "uri": data_uri, "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": 12, "target": 34962 },
+            { "buffer": 0, "byteOffset": 48, "byteLength": 48, "target": 34962 },
+            { "buffer": 0, "byteOffset": 96, "byteLength": 128 }
+        ],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0] },
+            { "bufferView": 1, "componentType": 5121, "count": 3, "type": "VEC4" },
+            { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4" },
+            { "bufferView": 3, "componentType": 5126, "count": 2, "type": "MAT4" }
+        ]
+    });
+
+    let report = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_postprocess(Pipeline::new().with_reorder_skin_palette(
+            ReorderSkinPalette::default().with_intermediates(IntermediateJointPolicy::Preserve),
+        ))
+        .read_bytes("shared_skin_split.gltf", gltf.to_string().as_bytes())
+        .unwrap();
+
+    assert_eq!(report.scene.meshes.len(), 2);
+    let m0 = MeshId(0);
+    let m1 = MeshId(1);
+    assert_eq!(report.scene[m0].source_index, None);
+    assert_eq!(report.scene[m1].source_index, None);
+    assert_eq!(report.mesh_origin_source_index(m0), Some(0));
+    assert_eq!(report.mesh_origin_source_index(m1), Some(0));
+    let remap = report.postprocess_remap.as_ref().unwrap();
+    assert_eq!(remap.mesh_origin(m0), Some(MeshId(0)));
+    assert_eq!(remap.mesh_origin(m1), Some(MeshId(0)));
+    assert_eq!(
+        remap.meshes_from(MeshId(0)).collect::<Vec<_>>(),
+        vec![m0, m1]
+    );
+}

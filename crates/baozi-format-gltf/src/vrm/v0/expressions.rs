@@ -4,7 +4,7 @@ use baozi_core::{MaterialId, NodeId};
 use baozi_import::{ImportContext, ImportError};
 use serde::Deserialize;
 
-use super::{report, sentinel_index};
+use super::{report_corruption, report_warning, sentinel_index};
 use crate::schema::{Document, id};
 use crate::vrm::{
     VrmExpression, VrmExpressions, VrmMaterialColorBind, VrmMaterialColorKind, VrmMorphTargetBind,
@@ -62,7 +62,7 @@ pub(super) fn convert_expressions(
                 continue;
             };
             let Some(mesh) = doc.meshes.get(mesh_index) else {
-                report(
+                report_corruption(
                     ctx,
                     format!("VRM blendShape bind mesh {mesh_index} is out of range"),
                 )?;
@@ -70,7 +70,7 @@ pub(super) fn convert_expressions(
             };
             let target_count = mesh.morph_target_count(ctx)?;
             if target_index >= target_count {
-                report(
+                report_corruption(
                     ctx,
                     format!(
                         "VRM blendShape bind morph target {target_index} exceeds mesh {mesh_index} target count {target_count}"
@@ -79,14 +79,18 @@ pub(super) fn convert_expressions(
                 continue;
             }
             let raw_weight = bind.weight.unwrap_or(100.0);
-            if !raw_weight.is_finite() || !(0.0..=100.0).contains(&raw_weight) {
-                report(
+            if !raw_weight.is_finite() {
+                report_corruption(
                     ctx,
                     format!("VRM blendShape bind weight {raw_weight} must be in [0, 100]"),
                 )?;
-                if !raw_weight.is_finite() {
-                    continue;
-                }
+                continue;
+            }
+            if !(0.0..=100.0).contains(&raw_weight) {
+                report_warning(
+                    ctx,
+                    format!("VRM blendShape bind weight {raw_weight} must be in [0, 100]"),
+                )?;
             }
             let weight = (raw_weight / 100.0).clamp(0.0, 1.0) as f32;
             if let Some(nodes_for_mesh) = mesh_nodes.get(&mesh_index) {
@@ -108,7 +112,7 @@ pub(super) fn convert_expressions(
                 continue;
             };
             if !values.iter().all(|v| v.is_finite()) {
-                report(
+                report_corruption(
                     ctx,
                     format!("VRM blendShape materialValue {prop:?} has non-finite values"),
                 )?;

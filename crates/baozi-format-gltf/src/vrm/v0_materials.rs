@@ -73,7 +73,7 @@ pub(crate) fn load(
                     "VRM materialProperties: {error}"
                 )));
             }
-            ctx.warn(Diagnostic::warning(
+            ctx.warn(Diagnostic::error(
                 "gltf-vrm0-material",
                 format!("ignored malformed VRM 0.x materialProperties: {error}"),
             ));
@@ -117,7 +117,7 @@ pub(crate) fn load(
                 if ctx.mode() == ImportMode::Strict {
                     return Err(ImportError::invalid_data(message));
                 }
-                ctx.warn(Diagnostic::warning("gltf-vrm0-material", message));
+                ctx.warn(Diagnostic::error("gltf-vrm0-material", message));
                 // Keep this slot aligned with the glTF material table.
                 RawV0MaterialProperty::default()
             }

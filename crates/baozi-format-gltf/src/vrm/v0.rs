@@ -178,7 +178,7 @@ pub(super) fn read(
         .map_err(|error| ImportError::invalid_data(format!("VRM: {error}")))?;
     let spec_version = raw.spec_version.unwrap_or_else(|| "0.0".into());
     if !spec_version.starts_with("0.") {
-        report(
+        report_warning(
             ctx,
             format!("VRM: unsupported specVersion {spec_version:?}"),
         )?;
@@ -252,7 +252,7 @@ fn convert_meta(
         Some("ExplicitlyLicensedPerson") => Some("onlySeparatelyLicensedPerson".into()),
         Some("Everyone") => Some("everyone".into()),
         Some(other) => {
-            report(
+            report_warning(
                 ctx,
                 format!("VRM 0.x meta.allowedUserName {other:?} is not a valid VRM 0.x enum value"),
             )?;
@@ -263,27 +263,59 @@ fn convert_meta(
             None
         }
     };
-    let violent = raw.violent_ussage_name.or(raw.violent_usage_name);
+    let violent = match (raw.violent_ussage_name, raw.violent_usage_name) {
+        (Some(value), _) => Some(value),
+        (None, Some(value)) => {
+            note_quirk(
+                ctx,
+                "VRM 0.x meta uses 'violentUsageName' instead of VRM 0.x 'violentUssageName'"
+                    .into(),
+            );
+            Some(value)
+        }
+        (None, None) => None,
+    };
     meta.allow_excessively_violent_usage = parse_allow_checked(
         violent.as_deref(),
         "violentUssageName",
         &mut meta.metadata,
         ctx,
     )?;
-    let sexual = raw.sexual_ussage_name.or(raw.sexual_usage_name);
+    let sexual = match (raw.sexual_ussage_name, raw.sexual_usage_name) {
+        (Some(value), _) => Some(value),
+        (None, Some(value)) => {
+            note_quirk(
+                ctx,
+                "VRM 0.x meta uses 'sexualUsageName' instead of VRM 0.x 'sexualUssageName'".into(),
+            );
+            Some(value)
+        }
+        (None, None) => None,
+    };
     meta.allow_excessively_sexual_usage = parse_allow_checked(
         sexual.as_deref(),
         "sexualUssageName",
         &mut meta.metadata,
         ctx,
     )?;
-    let commercial = raw.commercial_ussage_name.or(raw.commercial_usage_name);
+    let commercial = match (raw.commercial_ussage_name, raw.commercial_usage_name) {
+        (Some(value), _) => Some(value),
+        (None, Some(value)) => {
+            note_quirk(
+                ctx,
+                "VRM 0.x meta uses 'commercialUsageName' instead of VRM 0.x 'commercialUssageName'"
+                    .into(),
+            );
+            Some(value)
+        }
+        (None, None) => None,
+    };
     meta.commercial_usage = match commercial.as_deref() {
         None | Some("") => None,
         Some("Allow") => Some("corporation".into()),
         Some("Disallow") => Some("personalNonProfit".into()),
         Some(other) => {
-            report(
+            report_warning(
                 ctx,
                 format!(
                     "VRM 0.x meta.commercialUssageName {other:?} is not a valid VRM 0.x enum value"
@@ -313,7 +345,7 @@ fn convert_meta(
                 | "CC_BY_NC_ND"
                 | "Other"
         ) {
-            report(
+            report_warning(
                 ctx,
                 format!("VRM 0.x meta.licenseName {license:?} is not a valid VRM 0.x enum value"),
             )?;
@@ -330,7 +362,7 @@ fn convert_meta(
                 if image_index < doc.images.len() {
                     thumbnail = Some(image_index);
                 } else {
-                    report(
+                    report_corruption(
                         ctx,
                         format!(
                             "VRM meta.texture {texture_index} references image {image_index} out of range"
@@ -338,13 +370,13 @@ fn convert_meta(
                     )?;
                 }
             } else {
-                report(
+                report_corruption(
                     ctx,
                     format!("VRM meta.texture {texture_index} has no image source"),
                 )?;
             }
         } else {
-            report(
+            report_corruption(
                 ctx,
                 format!("VRM meta.texture index {texture_index} is out of range"),
             )?;
@@ -383,7 +415,7 @@ fn parse_allow_checked(
         Some("Allow") => Ok(Some(true)),
         Some("Disallow") => Ok(Some(false)),
         Some(other) => {
-            report(
+            report_warning(
                 ctx,
                 format!("VRM 0.x meta.{field} {other:?} is not a valid VRM 0.x enum value"),
             )?;
@@ -405,7 +437,7 @@ fn convert_humanoid(
             continue;
         };
         if node_index >= doc.nodes.len() {
-            report(
+            report_corruption(
                 ctx,
                 format!("VRM humanoid bone {bone_name:?} node {node_index} is out of range"),
             )?;
@@ -440,7 +472,7 @@ fn convert_first_person(
             continue;
         };
         if mesh_index >= doc.meshes.len() {
-            report(
+            report_corruption(
                 ctx,
                 format!("VRM firstPerson meshAnnotation mesh {mesh_index} is out of range"),
             )?;
@@ -452,7 +484,7 @@ fn convert_first_person(
             "ThirdPersonOnly" => VrmMeshAnnotationKind::ThirdPersonOnly,
             "FirstPersonOnly" => VrmMeshAnnotationKind::FirstPersonOnly,
             other => {
-                report(
+                report_warning(
                     ctx,
                     format!("VRM firstPerson unknown mesh annotation flag {other:?}"),
                 )?;
@@ -468,7 +500,7 @@ fn convert_first_person(
     let bone = match raw.first_person_bone {
         Some(index) if index < doc.nodes.len() => Some(NodeId(id(index)?)),
         Some(index) => {
-            report(
+            report_corruption(
                 ctx,
                 format!("VRM firstPersonBone node {index} is out of range"),
             )?;
@@ -500,7 +532,7 @@ fn convert_first_person(
             "Bone" => Some(VrmLookAtKind::Bone),
             "BlendShape" => Some(VrmLookAtKind::Expression),
             other => {
-                report(ctx, format!("VRM unknown lookAtTypeName {other:?}"))?;
+                report_warning(ctx, format!("VRM unknown lookAtTypeName {other:?}"))?;
                 None
             }
         };
@@ -559,11 +591,51 @@ fn build_material_name_map(doc: &Document) -> HashMap<&str, Vec<usize>> {
     map
 }
 
-pub(super) fn report(ctx: &mut ImportContext<'_>, message: String) -> Result<(), ImportError> {
+pub(super) const EXPORTER_QUIRK_CODE: &str = "gltf-vrm0.exporter-quirk";
+
+/// Records a known lossless historical VRM 0.x exporter spelling alias without rejecting in Strict.
+pub(super) fn note_quirk(ctx: &mut ImportContext<'_>, message: String) {
+    ctx.warn(Diagnostic::info(EXPORTER_QUIRK_CODE, message));
+}
+
+/// Rejects a known lossless historical VRM 0.x exporter spelling alias in Strict mode and records
+/// an informational diagnostic in Lenient mode.
+pub(super) fn report_quirk(
+    ctx: &mut ImportContext<'_>,
+    message: String,
+) -> Result<(), ImportError> {
+    if ctx.mode() == ImportMode::Strict {
+        Err(ImportError::invalid_data(message))
+    } else {
+        ctx.warn(Diagnostic::info(EXPORTER_QUIRK_CODE, message));
+        Ok(())
+    }
+}
+
+/// Rejects a recoverable VRM 0.x parameter or enum quirk in Strict mode and records a warning in
+/// Lenient mode.
+pub(super) fn report_warning(
+    ctx: &mut ImportContext<'_>,
+    message: String,
+) -> Result<(), ImportError> {
     if ctx.mode() == ImportMode::Strict {
         Err(ImportError::invalid_data(message))
     } else {
         ctx.warn(Diagnostic::warning("gltf-vrm0", message));
+        Ok(())
+    }
+}
+
+/// Rejects VRM 0.x data corruption (broken indices or non-finite values) in Strict mode and
+/// records an error-severity diagnostic in Lenient mode.
+pub(super) fn report_corruption(
+    ctx: &mut ImportContext<'_>,
+    message: String,
+) -> Result<(), ImportError> {
+    if ctx.mode() == ImportMode::Strict {
+        Err(ImportError::invalid_data(message))
+    } else {
+        ctx.warn(Diagnostic::error("gltf-vrm0", message));
         Ok(())
     }
 }

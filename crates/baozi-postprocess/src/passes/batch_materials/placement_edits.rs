@@ -12,7 +12,7 @@ use crate::passes::{
     topology::{checkpoint, collinear},
     vertex_map::{filled, reserved},
 };
-use crate::{ArenaEdit, PassContext, PostProcessError, PostProcessErrorKind};
+use crate::{PassContext, PostProcessError, PostProcessErrorKind};
 
 pub(super) struct PlacementEdit {
     keep: MeshInstanceId,
@@ -334,7 +334,7 @@ pub(super) fn apply_placements(
     }
     context.check_cancelled()?;
 
-    let aliases = if context.arena_remap().is_some() {
+    let remap_update = if context.arena_remap().is_some() {
         let mut aliases = reserved(mesh_count)?;
         aliases.extend(mesh_ids[..mesh_count].iter().zip(replacements).map(
             |(&survivor, replacement)| {
@@ -344,7 +344,28 @@ pub(super) fn apply_placements(
                 })
             },
         ));
-        Some(aliases)
+        let final_mesh_count = mesh_ids.iter().flatten().count();
+        let mut post_origins = filled(final_mesh_count, None)?;
+        for (slot, maybe_new) in mesh_ids[..mesh_count].iter().enumerate() {
+            if let Some(new_id) = *maybe_new {
+                let id = MeshId::try_from(slot).map_err(|_| {
+                    PostProcessError::invalid("material batches exceed u32 mesh indices")
+                })?;
+                post_origins[new_id.index()] = Some(id);
+            }
+        }
+        for (edit_idx, edit) in edits.iter().enumerate() {
+            if let Some(new_id) = mesh_ids[mesh_count + edit_idx] {
+                let first = scene[edit.keep].mesh;
+                let unique_origin = edit
+                    .absorbed
+                    .iter()
+                    .all(|&id| scene[id].mesh == first)
+                    .then_some(first);
+                post_origins[new_id.index()] = unique_origin;
+            }
+        }
+        Some((aliases, post_origins))
     } else {
         None
     };
@@ -377,8 +398,8 @@ pub(super) fn apply_placements(
         }
     }
     compact_arenas(scene, &mesh_ids, &instance_ids);
-    if let Some(aliases) = aliases {
-        context.record_arena_edit(ArenaEdit::Meshes(aliases));
+    if let Some((aliases, post_origins)) = remap_update {
+        context.record_mesh_compaction_with_origins(aliases, post_origins);
     }
     Ok(())
 }

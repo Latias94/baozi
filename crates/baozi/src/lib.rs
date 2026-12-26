@@ -52,8 +52,8 @@ pub use baozi_postprocess as postprocess;
 pub use baozi_postprocess::{
     BakeEulerRotations, BatchMaterials, ClipSelector, ClipSplitSpec, GenerateLightmapUv,
     IntermediateJointPolicy, NormalizeVrm, PassContext, PassStage, Pipeline, PostProcessError,
-    PostProcessErrorKind, PostProcessFlags, ReorderSkinPalette, SanitizeAnimations,
-    SplitAnimationClips,
+    PostProcessErrorKind, PostProcessFlags, ReorderSkinMeshSplit, ReorderSkinPalette,
+    ReorderSkinPaletteReport, SanitizeAnimations, SplitAnimationClips,
 };
 
 pub use import_report::{DiagnosticView, ImportReport};

@@ -2,6 +2,7 @@ use baozi_import::FormatInfo;
 
 use crate::{
     AssetObservation, AssetPath, Diagnostic, ObservedAsset, Scene, Severity, SourceLocation,
+    scene::MeshId,
 };
 
 /// A validated scene and the results of importing and optionally preparing it.
@@ -42,6 +43,26 @@ impl ImportReport {
     /// Returns the highest severity among diagnostics omitted due to the diagnostic limit.
     pub fn max_dropped_diagnostic_severity(&self) -> Option<Severity> {
         self.max_dropped_severity
+    }
+
+    /// Returns the source glTF ordinal for `mesh`, falling back to the pre-postprocess origin
+    /// captured in `postprocess_remap` when a splitting pass (such as `ReorderSkinPalette`,
+    /// `PreTransformVertices`, or `SplitByBoneCount`) cleared `LogicalMesh::source_index`.
+    pub fn mesh_origin_source_index(&self, mesh: MeshId) -> Option<u32> {
+        let current = self.scene.mesh(mesh)?;
+        if let Some(index) = current.source_index {
+            return Some(index);
+        }
+        #[cfg(feature = "postprocess")]
+        {
+            self.postprocess_remap
+                .as_ref()
+                .and_then(|remap| remap.mesh_origin_source_index(mesh))
+        }
+        #[cfg(not(feature = "postprocess"))]
+        {
+            None
+        }
     }
 
     /// Returns whether the report contains a warning diagnostic.
