@@ -10,7 +10,7 @@ use baozi_core::{
         VrmHumanoid, VrmLookAt, VrmLookAtRange, VrmMaterialColorBind, VrmMaterialColorKind,
         VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta, VrmMorphTargetBind, VrmNodeConstraint,
         VrmNodeConstraintBinding, VrmSpecVersion, VrmSphere, VrmSpring, VrmSpringBone,
-        VrmSpringJoint, VrmTextureTransformBind,
+        VrmSpringJoint, VrmTextureTransformBind, VrmV1ProfileIssue,
     },
 };
 
@@ -896,4 +896,71 @@ fn first_person_serde_preserves_the_bone_slot_in_positional_data() {
     let older: VrmFirstPerson =
         serde_json::from_value(serde_json::json!({"mesh_annotations": []})).unwrap();
     assert_eq!(older.first_person_bone, None);
+}
+
+#[test]
+fn vrm1_profile_validator_checks_meta_enums_and_all_15_required_bones() {
+    let mut meta = VrmMeta::default();
+    meta.name = Some("Baozi".into());
+    meta.authors.push("Author".into());
+    meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
+    meta.avatar_permission = Some("everyone".into());
+    meta.commercial_usage = Some("personalNonProfit".into());
+    meta.credit_notation = Some("required".into());
+    meta.modification = Some("prohibited".into());
+
+    let bones = VrmHumanoid::REQUIRED_V1_BONES
+        .iter()
+        .enumerate()
+        .map(|(i, &name)| (name.to_owned(), VrmHumanBone::new(NodeId(i as u32))))
+        .collect();
+    let mut avatar = VrmAvatar::new("1.0");
+    avatar.meta = Some(meta);
+    avatar.humanoid = Some(VrmHumanoid::new(bones));
+    assert!(avatar.is_complete_v1_profile());
+    assert!(avatar.v1_profile_issues().is_empty());
+
+    let mut broken = VrmAvatar::new("2.0");
+    assert_eq!(
+        broken.v1_profile_issues(),
+        vec![
+            VrmV1ProfileIssue::UnsupportedSpecVersion("2.0".into()),
+            VrmV1ProfileIssue::MissingMeta,
+            VrmV1ProfileIssue::MissingHumanoid,
+        ]
+    );
+
+    broken.spec_version = "1.0".into();
+    let mut bad_meta = VrmMeta::default();
+    bad_meta.name = Some(String::new());
+    bad_meta.authors = vec!["Alice".into(), String::new()];
+    bad_meta.license_url = Some("https://example.invalid/".into());
+    bad_meta.avatar_permission = Some("anyone".into());
+    bad_meta.commercial_usage = Some("free".into());
+    bad_meta.credit_notation = Some("optional".into());
+    bad_meta.modification = Some("anything".into());
+    broken.meta = Some(bad_meta);
+
+    let mut partial_bones = avatar.humanoid.clone().unwrap();
+    partial_bones.human_bones.remove("leftHand");
+    partial_bones
+        .human_bones
+        .insert("chest".into(), VrmHumanBone::new(NodeId(0)));
+    broken.humanoid = Some(partial_bones);
+
+    assert!(!broken.is_complete_v1_profile());
+    assert_eq!(
+        broken.v1_profile_issues(),
+        vec![
+            VrmV1ProfileIssue::MissingMetaName,
+            VrmV1ProfileIssue::InvalidMetaAuthors,
+            VrmV1ProfileIssue::UnsupportedMetaLicenseUrl("https://example.invalid/".into()),
+            VrmV1ProfileIssue::InvalidMetaAvatarPermission("anyone".into()),
+            VrmV1ProfileIssue::InvalidMetaCommercialUsage("free".into()),
+            VrmV1ProfileIssue::InvalidMetaCreditNotation("optional".into()),
+            VrmV1ProfileIssue::InvalidMetaModification("anything".into()),
+            VrmV1ProfileIssue::MissingRequiredHumanoidBones(vec!["leftHand"]),
+            VrmV1ProfileIssue::DuplicateHumanoidBoneNode(NodeId(0)),
+        ]
+    );
 }

@@ -236,16 +236,33 @@ fn converts_animation_conditioning_flags_and_diffs_markers() {
 #[test]
 fn converts_vrm0_to_strict_vrm1_with_normalize_vrm() {
     let dir = tempfile::tempdir().unwrap();
+    let mut hips_children = vec![1usize];
+    let mut nodes = vec![
+        serde_json::json!({ "name": "Hips", "children": [], "translation": [0.0, 1.0, 0.0] }),
+        serde_json::json!({ "name": "Spine", "children": [2], "translation": [0.0, 0.2, 0.0] }),
+        serde_json::json!({ "name": "Head", "children": [3], "translation": [0.0, 0.4, 0.0] }),
+        serde_json::json!({ "name": "Hair0", "translation": [0.0, 0.0, -0.1] }),
+    ];
+    let mut human_bones = vec![
+        serde_json::json!({ "bone": "hips", "node": 0 }),
+        serde_json::json!({ "bone": "spine", "node": 1 }),
+        serde_json::json!({ "bone": "head", "node": 2 }),
+    ];
+    for &bone in baozi::scene::vrm::VrmHumanoid::REQUIRED_V1_BONES {
+        if matches!(bone, "hips" | "spine" | "head") {
+            continue;
+        }
+        let index = nodes.len();
+        hips_children.push(index);
+        nodes.push(serde_json::json!({ "name": bone }));
+        human_bones.push(serde_json::json!({ "bone": bone, "node": index }));
+    }
+    nodes[0]["children"] = serde_json::json!(hips_children);
     let vrm0 = serde_json::json!({
         "asset": { "version": "2.0" },
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [
-            { "name": "Hips", "children": [1], "translation": [0.0, 1.0, 0.0] },
-            { "name": "Spine", "children": [2], "translation": [0.0, 0.2, 0.0] },
-            { "name": "Head", "children": [3], "translation": [0.0, 0.4, 0.0] },
-            { "name": "Hair0", "translation": [0.0, 0.0, -0.1] }
-        ],
+        "nodes": nodes,
         "extensionsUsed": ["VRM"],
         "extensions": {
             "VRM": {
@@ -257,11 +274,7 @@ fn converts_vrm0_to_strict_vrm1_with_normalize_vrm() {
                     "licenseName": "CC0"
                 },
                 "humanoid": {
-                    "humanBones": [
-                        { "bone": "hips", "node": 0 },
-                        { "bone": "spine", "node": 1 },
-                        { "bone": "head", "node": 2 }
-                    ]
+                    "humanBones": human_bones
                 },
                 "secondaryAnimation": {
                     "boneGroups": [{

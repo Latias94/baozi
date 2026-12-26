@@ -11,6 +11,19 @@ publishable Rust crates share one lockstep version adhering to
 
 ### Breaking Changes
 
+- **Strict VRM 1.0 avatar profile enforcement (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`):**
+  - `ImportMode::Strict` and `ExportMode::Strict` now enforce the full `VRMC_vrm-1.0` avatar
+    profile via shared `VrmAvatar::v1_profile_issues()` validation: required `meta.name`
+    (non-empty), `meta.authors` (non-empty list of non-empty strings), canonical
+    `meta.licenseUrl` (`https://vrm.dev/licenses/1.0/`), valid VRM 1.0 license enums
+    (`avatarPermission`, `commercialUsage`, `creditNotation`, `modification`), and all 15
+    `VrmHumanoid::REQUIRED_V1_BONES`.
+  - `Scene::validate()` continues to allow partial VRM IR so `ImportMode::Lenient` retains
+    incomplete/non-conforming profiles verbatim with structured `vrm.avatar_profile`,
+    `vrm.avatar_meta`, and `vrm.avatar_humanoid` warnings, and `ExportMode::Lenient` detaches
+    incomplete profiles into `extras.baoziVrmMetadata` with `gltf.vrm_avatar` diagnostics instead
+    of emitting invalid `VRMC_vrm` extensions. Callers testing synthetic partial VRM 1.0 assets
+    under Strict modes must migrate to `Lenient` or populate all 15 required bones and metadata.
 - **Typed joint mimic offset units (`baozi-model`):**
   - `JointMimicDef` now tracks its authored offset unit (`offset`, `offset_deg`, or `offset_m`)
     privately to reject duplicate unit keys and unit/joint-kind mismatches (such as `offset_deg`
@@ -36,6 +49,10 @@ publishable Rust crates share one lockstep version adhering to
 
 ### Added
 
+- **Shared VRM 1.0 profile validator (`baozi-core`):**
+  - Added `VrmV1ProfileIssue`, `VrmMeta::{LICENSE_URL_V1, AVATAR_PERMISSIONS_V1, COMMERCIAL_USAGES_V1, CREDIT_NOTATIONS_V1, MODIFICATIONS_V1, v1_profile_issues}`,
+    `VrmHumanoid::v1_profile_issues`, and `VrmAvatar::{v1_profile_issues, is_complete_v1_profile}`
+    as a single source of truth shared across glTF/VRM import, glTF/VRM export, and `NormalizeVrm`.
 - **Post-process mesh split and origin provenance (`baozi-postprocess`, `baozi`):**
   - Added `ArenaEdit::MeshOrigins`, `ArenaRemap::mesh_origin`,
     `ArenaRemap::mesh_origin_source_index`, `ArenaRemap::meshes_from`, and

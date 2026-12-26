@@ -32,17 +32,45 @@ fn avatar_document() -> Value {
     first["material"] = json!(0);
     let mut second = primitive;
     second["material"] = json!(1);
+    let extra_bones = [
+        "spine",
+        "leftUpperLeg",
+        "leftLowerLeg",
+        "leftFoot",
+        "rightUpperLeg",
+        "rightLowerLeg",
+        "rightFoot",
+        "leftUpperArm",
+        "leftLowerArm",
+        "leftHand",
+        "rightUpperArm",
+        "rightLowerArm",
+        "rightHand",
+    ];
+    let mut hips_children = vec![3usize];
+    let mut nodes = vec![
+        json!({"name": "excluded", "mesh": 0}),
+        json!({"name": "unused"}),
+        json!({"name": "hips", "children": []}),
+        json!({"name": "face", "mesh": 1, "children": [4]}),
+        json!({"name": "spring tip"}),
+    ];
+    let mut human_bones = serde_json::Map::from_iter([
+        ("hips".into(), json!({"node": 2})),
+        ("head".into(), json!({"node": 3})),
+    ]);
+    for name in extra_bones {
+        let index = nodes.len();
+        hips_children.push(index);
+        nodes.push(json!({"name": name}));
+        human_bones.insert(name.into(), json!({"node": index}));
+    }
+    nodes[2]["children"] = json!(hips_children);
     json!({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}, {"nodes": [2]}],
-        "nodes": [
-            {"name": "excluded", "mesh": 0},
-            {"name": "unused"},
-            {"name": "hips", "children": [3]},
-            {"name": "face", "mesh": 1, "children": [4]},
-            {"name": "spring tip"}
-        ],
+        "nodes": nodes,
         "meshes": [{"primitives": [first]}, {"primitives": [second]}],
         "accessors": [
             {"type": "VEC3", "componentType": 5126, "count": 1, "min": [0, 0, 0], "max": [0, 0, 0]},
@@ -62,7 +90,7 @@ fn avatar_document() -> Value {
                     "commercialUsage": "personalProfit",
                     "extras": {"verified": true}
                 },
-                "humanoid": {"humanBones": {"hips": {"node": 2}, "head": {"node": 3}}},
+                "humanoid": {"humanBones": Value::Object(human_bones)},
                 "firstPerson": {"meshAnnotations": [
                     {"node": 3, "type": "thirdPersonOnly"},
                     {"node": 0, "type": "both"}

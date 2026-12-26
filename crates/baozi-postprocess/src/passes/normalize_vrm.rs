@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use baozi_core::{
     AuthoredTransform, Axis, Mat4, MetadataValue, Node, NodeId, Quat, Scene, SceneSpace, Vec3,
-    vrm::{VrmHumanoid, VrmMeta, VrmSpecVersion, VrmSpringJoint},
+    vrm::{VrmHumanoid, VrmMeta, VrmSpecVersion, VrmSpringJoint, VrmV1ProfileIssue},
 };
 
 use super::space::ConvertSpace;
@@ -10,7 +10,6 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 const NAME: &str = "normalize_vrm";
 const VRM0_TAIL_LENGTH_METERS: f32 = 0.07;
-const VRM1_LICENSE_URL: &str = "https://vrm.dev/licenses/1.0/";
 const VRM1_PRESET_EXPRESSIONS: &[&str] = &[
     "happy",
     "angry",
@@ -291,84 +290,92 @@ fn materialize_v0_spring_tails(
     Ok(added)
 }
 
-fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) {
+fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) -> bool {
     if meta.license_url.as_deref().is_some_and(|s| !s.is_empty()) {
-        return;
+        return false;
     }
     let Some(MetadataValue::String(license_name)) = meta.metadata.get("licenseName") else {
         ctx.warn(
             NAME,
             "VRM 0.x avatar metadata lacks licenseName/licenseUrl; left license_url unset so strict VRM 1.0 export will flag missing license terms",
         );
-        return;
+        return true;
     };
     // Follow the official VRM 0.x -> VRM 1.0 license migration rules (UniVRM MigrationVrmMeta),
     // retaining the original `licenseName` in metadata for auditability and refusing to invent
     // permissions for unknown/unmapped licenses.
     match license_name.as_str() {
         "Redistribution_Prohibited" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(false);
             meta.credit_notation
                 .get_or_insert_with(|| "required".into());
             meta.modification.get_or_insert_with(|| "prohibited".into());
+            false
         }
         "CC0" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(true);
             meta.credit_notation
                 .get_or_insert_with(|| "unnecessary".into());
             meta.modification
                 .get_or_insert_with(|| "allowModificationRedistribution".into());
+            false
         }
         "CC_BY" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(true);
             meta.credit_notation
                 .get_or_insert_with(|| "required".into());
             meta.modification
                 .get_or_insert_with(|| "allowModificationRedistribution".into());
+            false
         }
         "CC_BY_NC" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(true);
             meta.credit_notation
                 .get_or_insert_with(|| "required".into());
             meta.modification
                 .get_or_insert_with(|| "allowModificationRedistribution".into());
             meta.commercial_usage = Some("personalNonProfit".into());
+            false
         }
         "CC_BY_SA" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(true);
             meta.credit_notation
                 .get_or_insert_with(|| "required".into());
             meta.modification
                 .get_or_insert_with(|| "allowModificationRedistribution".into());
+            false
         }
         "CC_BY_NC_SA" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(true);
             meta.credit_notation
                 .get_or_insert_with(|| "required".into());
             meta.modification
                 .get_or_insert_with(|| "allowModificationRedistribution".into());
             meta.commercial_usage = Some("personalNonProfit".into());
+            false
         }
         "CC_BY_ND" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(true);
             meta.credit_notation
                 .get_or_insert_with(|| "required".into());
             meta.modification.get_or_insert_with(|| "prohibited".into());
+            false
         }
         "CC_BY_NC_ND" => {
-            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
             meta.allow_redistribution.get_or_insert(true);
             meta.credit_notation
                 .get_or_insert_with(|| "required".into());
             meta.modification.get_or_insert_with(|| "prohibited".into());
             meta.commercial_usage = Some("personalNonProfit".into());
+            false
         }
         "Other" => {
             if meta
@@ -376,16 +383,18 @@ fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) {
                 .as_deref()
                 .is_some_and(|s| !s.is_empty())
             {
-                meta.license_url = Some(VRM1_LICENSE_URL.into());
+                meta.license_url = Some(VrmMeta::LICENSE_URL_V1.into());
                 meta.allow_redistribution.get_or_insert(false);
                 meta.credit_notation
                     .get_or_insert_with(|| "required".into());
                 meta.modification.get_or_insert_with(|| "prohibited".into());
+                false
             } else {
                 ctx.warn(
                     NAME,
                     "VRM 0.x licenseName \"Other\" has no otherLicenseUrl; left license_url unset",
                 );
+                true
             }
         }
         other => {
@@ -395,6 +404,7 @@ fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) {
                     "VRM 0.x licenseName {other:?} has no canonical VRM 1.0 mapping; left license_url unset"
                 ),
             );
+            true
         }
     }
 }
@@ -460,9 +470,10 @@ fn reconcile_v1_invariants(
 
     if let Some(avatar) = &mut vrm.avatar {
         avatar.spec_version = "1.0".into();
-        if let Some(meta) = &mut avatar.meta {
-            migrate_v0_license(meta, ctx);
-        }
+        let license_warned = avatar
+            .meta
+            .as_mut()
+            .is_some_and(|meta| migrate_v0_license(meta, ctx));
         if let Some(humanoid) = &mut avatar.humanoid {
             // Prioritize required VRM 1.0 humanoid bones before optional bones when pruning
             // duplicate node bindings so optional bindings (e.g. "chest") never evict required
@@ -494,18 +505,15 @@ fn reconcile_v1_invariants(
                     ),
                 );
             }
-            let missing_required = VrmHumanoid::REQUIRED_V1_BONES
-                .iter()
-                .filter(|&&name| !humanoid.human_bones.contains_key(name))
-                .count();
-            if missing_required != 0 {
-                ctx.warn(
-                    NAME,
-                    format!(
-                        "VRM 0.x humanoid is missing {missing_required} required VRM 1.0 humanoid bone binding(s)"
-                    ),
-                );
+        }
+        for issue in avatar.v1_profile_issues() {
+            if license_warned && matches!(issue, VrmV1ProfileIssue::MissingMetaLicenseUrl) {
+                continue;
             }
+            ctx.warn(
+                NAME,
+                format!("VRM 0.x upgrade left incomplete VRM 1.0 avatar profile: {issue}"),
+            );
         }
         match look_at_rebase {
             LookAtRebase::NotNeeded => {

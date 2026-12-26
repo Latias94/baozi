@@ -2197,10 +2197,13 @@ fn vrm_expression_and_visibility_bindings_follow_generated_mesh_nodes() {
     expressions.preset.insert("happy".into(), expression);
     let mut avatar = VrmAvatar::new("1.0");
     avatar.meta = Some(meta);
-    avatar.humanoid = Some(VrmHumanoid::new(BTreeMap::from([(
-        "head".into(),
-        VrmHumanBone::new(head),
-    )])));
+    let mut human_bones = BTreeMap::from([("head".into(), VrmHumanBone::new(head))]);
+    for &bone in VrmHumanoid::REQUIRED_V1_BONES {
+        human_bones
+            .entry(bone.into())
+            .or_insert_with(|| VrmHumanBone::new(scene.add_root_node(Node::new())));
+    }
+    avatar.humanoid = Some(VrmHumanoid::new(human_bones));
     avatar.expressions = Some(expressions);
     avatar.first_person = Some(VrmFirstPerson::new(vec![VrmMeshAnnotation::new(
         head,
@@ -2216,16 +2219,16 @@ fn vrm_expression_and_visibility_bindings_follow_generated_mesh_nodes() {
     assert_eq!(
         avatar.pointer("/expressions/preset/happy/morphTargetBinds"),
         Some(&json!([
-            {"node": 1, "index": 0, "weight": 0.5},
-            {"node": 2, "index": 0, "weight": 0.5}
+            {"node": 15, "index": 0, "weight": 0.5},
+            {"node": 16, "index": 0, "weight": 0.5}
         ]))
     );
     assert_eq!(
         avatar.pointer("/firstPerson/meshAnnotations"),
         Some(&json!([
             {"node": 0, "type": "thirdPersonOnly"},
-            {"node": 1, "type": "thirdPersonOnly"},
-            {"node": 2, "type": "thirdPersonOnly"}
+            {"node": 15, "type": "thirdPersonOnly"},
+            {"node": 16, "type": "thirdPersonOnly"}
         ]))
     );
     importer().read_bytes("avatar.glb", &glb).unwrap();
@@ -2235,18 +2238,35 @@ fn vrm_expression_and_visibility_bindings_follow_generated_mesh_nodes() {
 #[test]
 fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43+AAAARBAcAM0e2RAAAAAElFTkSuQmCC";
+    let mut hips_children = vec![3usize, 4usize];
+    let mut nodes = vec![
+        json!({"name": "Unselected"}),
+        json!({"name": "Unused"}),
+        json!({"name": "Hips", "children": []}),
+        json!({"name": "Head", "mesh": 0, "extensions": {
+            "VRMC_node_constraint": {"specVersion": "1.0", "constraint": {"rotation": {"source": 2, "weight": 0.5}}}
+        }}),
+        json!({"name": "Tail"}),
+    ];
+    let mut human_bones = serde_json::Map::from_iter([
+        ("hips".into(), json!({"node": 2})),
+        ("head".into(), json!({"node": 3})),
+        ("tail".into(), json!({"node": 4})),
+    ]);
+    for &bone in baozi_core::vrm::VrmHumanoid::REQUIRED_V1_BONES {
+        if !human_bones.contains_key(bone) {
+            let index = nodes.len();
+            hips_children.push(index);
+            nodes.push(json!({"name": bone}));
+            human_bones.insert(bone.into(), json!({"node": index}));
+        }
+    }
+    nodes[2]["children"] = json!(hips_children);
     let document = json!({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}, {"nodes": [2]}],
-        "nodes": [
-            {"name": "Unselected"}, {"name": "Unused"},
-            {"name": "Hips", "children": [3, 4]},
-            {"name": "Head", "mesh": 0, "extensions": {
-                "VRMC_node_constraint": {"specVersion": "1.0", "constraint": {"rotation": {"source": 2, "weight": 0.5}}}
-            }},
-            {"name": "Tail"}
-        ],
+        "nodes": nodes,
         "meshes": [{"primitives": [{
             "mode": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 1},
             "material": 1, "targets": [{"POSITION": 0}]
@@ -2270,7 +2290,7 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
             "VRMC_vrm": {
                 "specVersion": "1.0",
                 "meta": {"name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/", "thumbnailImage": 2},
-                "humanoid": {"humanBones": {"hips": {"node": 2}, "head": {"node": 3}, "tail": {"node": 4}}},
+                "humanoid": {"humanBones": Value::Object(human_bones)},
                 "expressions": {"preset": {"happy": {
                     "morphTargetBinds": [{"node": 3, "index": 0, "weight": 0.5}],
                     "materialColorBinds": [{"material": 1, "type": "color", "targetValue": [0.25, 0.5, 0.75, 1.0]}]

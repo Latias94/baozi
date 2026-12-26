@@ -468,6 +468,29 @@ impl VrmAvatar {
     }
 }
 
+impl VrmMeta {
+    /// Canonical VRM 1.0 Public License URL (`https://vrm.dev/licenses/1.0/`).
+    pub const LICENSE_URL_V1: &'static str = "https://vrm.dev/licenses/1.0/";
+
+    /// Valid VRM 1.0 values for [`Self::avatar_permission`].
+    pub const AVATAR_PERMISSIONS_V1: &'static [&'static str] =
+        &["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"];
+
+    /// Valid VRM 1.0 values for [`Self::commercial_usage`].
+    pub const COMMERCIAL_USAGES_V1: &'static [&'static str] =
+        &["personalNonProfit", "personalProfit", "corporation"];
+
+    /// Valid VRM 1.0 values for [`Self::credit_notation`].
+    pub const CREDIT_NOTATIONS_V1: &'static [&'static str] = &["required", "unnecessary"];
+
+    /// Valid VRM 1.0 values for [`Self::modification`].
+    pub const MODIFICATIONS_V1: &'static [&'static str] = &[
+        "prohibited",
+        "allowModification",
+        "allowModificationRedistribution",
+    ];
+}
+
 impl VrmHumanoid {
     /// All 55 standard humanoid bone names defined by the VRM 1.0 schema.
     pub const STANDARD_V1_BONES: &'static [&'static str] = &[

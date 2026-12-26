@@ -381,10 +381,12 @@ handling zero-duration (`clip.duration == 0.0`) static clips explicitly.
 both VRM 0.x and VRM 1.0 assets share the VRM 1.0 schema in `target_space`, and hosts should
 check optional fields and diagnostics explicitly:
 
-- **Humanoid mapping**: `VrmHumanoid::STANDARD_V1_BONES` lists all 55 standard VRM 1.0 bone
-  names (vocabulary reference — individual models may omit optional bones, and malformed VRM 0.x
-  models may lack required bones with a warning). Look up `vrm.human_bone(name)` into your
-  unified `bone_of_node` table.
+- **Humanoid mapping & profile completeness**: `VrmHumanoid::STANDARD_V1_BONES` lists all 55
+  standard VRM 1.0 bone names (vocabulary reference — individual models may omit optional bones).
+  Use `avatar.v1_profile_issues()` / `avatar.is_complete_v1_profile()` to check whether a
+  leniently imported or `NormalizeVrm`-upgraded avatar satisfies all 15 `REQUIRED_V1_BONES` and
+  required VRM 1.0 `meta` attribution/license fields before strict export or retargeting. Look up
+  `vrm.human_bone(name)` into your unified `bone_of_node` table.
 - **SpringBone chains**: `N joints -> N - 1 segments` (VRM 0.x chains receive explicit 7 cm
   `_vrm_tail` leaf child nodes). `spring.center` is optional and may be cleared with a warning
   during VRM 0.x upgrade if it violated VRM 1.0 ancestry rules.
