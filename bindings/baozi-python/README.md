@@ -56,7 +56,8 @@ The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, U
 `ImportLimits` and `PipelineOptions` are typed dictionaries. Integer limit values override the corresponding defaults. Pipeline keys enable the selected passes.
 
 - `ImportLimits` accepts `max_file_bytes`, `max_total_bytes`, `max_files`, `max_asset_observation_bytes`, `max_vertices`, `max_indices`, `max_meshes`, `max_nodes`, `max_depth`, `max_image_bytes`, `max_custom_properties`, `max_custom_property_bytes`, and `max_diagnostics`.
-- `PipelineOptions` accepts `triangulate`, `remove_degenerates`, `generate_normals`, `generate_tangents`, `unify_vertices`, `generate_bounds`, and `optimize_vertex_cache`.
+- `PipelineOptions` accepts `triangulate`, `remove_degenerates`, `generate_normals`, `generate_tangents`, `unify_vertices`, `generate_bounds`, `optimize_vertex_cache`, `pack_uvs`, and `target_space`.
+- `target_space` converts scene data during import or `scene.condition()`. The shared WASM presets are `gltf`, `wgpu`, `unity`, `unreal`, `blender`, `vulkan`, `directx`, and `opengl`. Python also accepts `z_up` (Blender conventions, meters), `cad` (Blender conventions, millimeters), `maya` (OpenGL conventions, centimeters), and `godot` (wgpu conventions, clockwise front faces).
 
 ## Progress and cancellation
 
@@ -239,6 +240,7 @@ python3 examples/inspect_and_convert.py assets/ --out converted --compression me
 | Method | Shape | dtype | Row order |
 | --- | --- | --- | --- |
 | `positions()` | `(vertex_count, 3)` | `float32` or `float64` | Mesh-local vertices, in core storage precision |
+| `tangents()` | `(N, 4)` | `float32` | Tangent XYZ and basis W in tangent-domain order |
 | `normals()` | `(N, 3)` | `float32` | The vertex, corner, or face domain reported by `normal_domain` |
 | `texcoords(set=0)` | `(N, 2)` or `(N, 3)` | `float32` | The domain of that set in `texcoord_sets` |
 | `indices()` | `(corner_count,)` | `uint32` | Explicit corner-to-vertex indices |

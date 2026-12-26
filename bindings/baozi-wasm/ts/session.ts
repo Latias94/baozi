@@ -1,4 +1,4 @@
-import { BaoziError, callWasm, inputView } from "./index.js";
+import { BaoziError, callWasm, inputView, utf8Length } from "./index.js";
 
 const MIB = 1024 * 1024;
 const MAX_SOURCE_BYTES = 4 * MIB;
@@ -100,22 +100,6 @@ function optionalInteger(value: number | undefined, label: string, min: number, 
   if (value !== undefined && (!Number.isSafeInteger(value) || value < min || value > max)) {
     throw new BaoziError("options", "invalid_request", `${label} must be a safe integer in ${min}..=${max}.`);
   }
-}
-
-// Match the UTF-8 encoding of JS strings without allocating an encoded buffer.
-function utf8Length(value: string, ceiling: number, label: string): number {
-  if (typeof value !== "string") {
-    throw new BaoziError("options", "options.invalid", `${label} must be a string.`);
-  }
-  const exceeded = () => new BaoziError("limitExceeded", "binding.utf8_limit", `${label} exceeds its UTF-8 byte limit.`);
-  if (value.length > ceiling) throw exceeded();
-  let bytes = 0;
-  for (const scalar of value) {
-    const code = scalar.codePointAt(0)!;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-    if (bytes > ceiling) throw exceeded();
-  }
-  return bytes;
 }
 
 let fallbackSequence = 0n;

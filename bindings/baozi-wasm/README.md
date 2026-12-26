@@ -53,6 +53,8 @@ The normalized primary path must match a supplied file, and duplicate normalized
 are rejected.
 
 File and byte limits apply to all supplied entries, including unreferenced ones.
+The combined UTF-8 length of bundle paths must fit both `maxAssetObservationBytes`
+(1 MiB by default) and `maxTotalBytes`. This check runs separately from payload accounting.
 `loadBundle` stops reading payloads when an entry exceeds the per-file or cumulative byte
 limit. See `observedAssets` for files the importer loaded or attempted to read.
 
@@ -248,7 +250,8 @@ nonzero normal and an `offset_m` in world meters. It keeps points where
 Use named views in `visual_diff.render`.
 
 `editWithAssets(requestJson, paths, payloads)` takes normalized relative paths and parallel
-`Uint8Array` payloads. The Rust session still encodes those bytes as JSON for the intent
+`Uint8Array` payloads. The combined UTF-8 length of the paths must fit `maxRequestBytes`.
+The Rust session still encodes those bytes as JSON for the intent
 digest, so the serialized intent can hit the request limit before the binary asset limit.
 
 Each `SessionHandle` owns a transient `MemoryStore`. By default, the session allows 16 MiB

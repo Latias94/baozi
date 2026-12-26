@@ -122,7 +122,10 @@ impl PythonProgress {
                 fraction,
                 path: path.map(str::to_owned),
             };
-            if let Err(error) = self.callback.call1(py, (event,)) {
+            if let Err(error) = py
+                .check_signals()
+                .and_then(|()| self.callback.call1(py, (event,)))
+            {
                 self.cancellation.cancel();
                 let _ = self.error.set(error);
             }

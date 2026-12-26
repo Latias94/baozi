@@ -65,6 +65,8 @@ class PipelineOptions(typing.TypedDict, total=False):
     remove_degenerates: bool
     generate_normals: bool
     generate_tangents: bool
+    target_space: Literal["gltf", "wgpu", "unity", "unreal", "blender", "vulkan", "directx", "opengl",
+                          "maya", "godot", "cad", "z_up"]
     unify_vertices: bool
     generate_bounds: bool
     optimize_vertex_cache: bool

@@ -345,21 +345,44 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
+// Match the UTF-8 encoding of JS strings without allocating an encoded buffer.
+/** @internal */
+export function utf8Length(value: string, ceiling: number, label: string, exceeded = () =>
+  new BaoziError("limitExceeded", "binding.utf8_limit", `${label} exceeds its UTF-8 byte limit.`)): number {
+  if (typeof value !== "string") {
+    throw new BaoziError("options", "options.invalid", `${label} must be a string.`);
+  }
+  if (value.length > ceiling) throw exceeded();
+  let bytes = 0;
+  for (const scalar of value) {
+    const code = scalar.codePointAt(0)!;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes > ceiling) throw exceeded();
+  }
+  return bytes;
+}
+
+function pathBytes(path: string, remaining: number): number {
+  return utf8Length(path, remaining, "bundle paths", () => limitExceeded("Bundle paths exceed the UTF-8 byte limit."));
+}
+
 function bundleLimits(limits: ImportLimits | undefined) {
   const {
     maxFiles = DEFAULT_MAX_FILES,
     maxFileBytes = DEFAULT_MAX_FILE_BYTES,
     maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES,
+    maxAssetObservationBytes = 1024 * 1024,
   } = limits ?? {};
   if (!Number.isInteger(maxFiles) || maxFiles < 0 || maxFiles > MAX_WASM_LENGTH) {
     throw invalidOptions("limits.maxFiles must be a non-negative 32-bit integer.");
   }
-  for (const [key, value] of Object.entries({ maxFileBytes, maxTotalBytes })) {
+  for (const [key, value] of Object.entries({ maxFileBytes, maxTotalBytes, maxAssetObservationBytes })) {
     if (!Number.isSafeInteger(value) || value < 0) {
       throw invalidOptions(`limits.${key} must be a non-negative safe integer.`);
     }
   }
-  return { maxFiles, maxFileBytes, maxTotalBytes };
+  return { maxFiles, maxFileBytes, maxTotalBytes, maxAssetObservationBytes,
+    maxPathBytes: Math.min(maxAssetObservationBytes, maxTotalBytes) };
 }
 
 function checkFileCount(count: number, maxFiles: number, operation: string): void {
@@ -390,6 +413,13 @@ function snapshotFiles(
   const inputs: unknown[] = [];
   const payloads: Uint8Array[] = [];
   let remainingBytes = limits.maxTotalBytes;
+  let remainingPathBytes = limits.maxPathBytes;
+  const addPath = (path: unknown) => {
+    if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
+    remainingPathBytes -= pathBytes(path, remainingPathBytes);
+    validatePath(path);
+    paths.push(path);
+  };
   const invalidFiles = "loadBundle expects a file Record or an iterable of [path, Uint8Array] pairs.";
   const readPayload = (value: unknown) => {
     const payload = inputView(value, "loadBundle");
@@ -410,19 +440,14 @@ function snapshotFiles(
         if (!Array.isArray(entry) || entry.length !== 2) {
           throw invalidOptions(invalidFiles);
         }
-        const path: unknown = entry[0];
-        if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
-        validatePath(path);
-        paths.push(path);
+        addPath(entry[0]);
         readPayload(entry[1]);
       }
     } else if (iterator == null && isPlainRecord(files)) {
       for (const path of Reflect.ownKeys(files)) {
         if (!Object.prototype.propertyIsEnumerable.call(files, path)) continue;
-        if (typeof path !== "string") throw invalidOptions("loadBundle expects string file paths.");
         checkFileCount(paths.length + 1, limits.maxFiles, "loadBundle");
-        validatePath(path);
-        paths.push(path);
+        addPath(path);
       }
       for (const path of paths) readPayload(files[path]);
     } else {
@@ -474,8 +499,11 @@ function fileListReads(
   normalizePath: (path: string) => string,
 ): [string, Map<string, () => Promise<ArrayBuffer>>] {
   const operation = "loadFileList";
-  const pathOf = (path: unknown) => {
+  let remainingPathBytes = limits.maxPathBytes;
+  const pathOf = (path: unknown, primary = false) => {
     if (typeof path !== "string" || !path) throw invalidOptions(`${operation} expects non-empty file paths.`);
+    if (primary) pathBytes(path, limits.maxAssetObservationBytes);
+    else remainingPathBytes -= pathBytes(path, remainingPathBytes);
     return relativeFilePath(normalizePath(path));
   };
   try {
@@ -507,7 +535,7 @@ function fileListReads(
       reads.set(key, read);
     }
 
-    let primary = requestedPrimary === undefined ? choosePrimary(reads.keys()) : pathOf(requestedPrimary);
+    let primary = requestedPrimary === undefined ? choosePrimary(reads.keys()) : pathOf(requestedPrimary, true);
     if (root && !reads.has(primary) && primary.startsWith(root)) primary = primary.slice(root.length);
     if (!reads.has(primary)) throw invalidOptions(`Primary asset ${primary} is missing from the file list.`);
     return [primary, reads];
@@ -672,6 +700,7 @@ export class SceneHandle implements Disposable {
     const snapshot = snapshotOptions(options, "load");
     const limits = bundleLimits(snapshot?.limits as ImportLimits | undefined);
     const validatePath = (path: string) => callWasm(() => WasmScene.validateBundlePath(path));
+    pathBytes(primary, limits.maxAssetObservationBytes);
     validatePath(primary);
     const [paths, payloads] = snapshotFiles(files, limits, validatePath);
     return SceneHandle.#importResult(() => WasmScene.loadBundle(primary, paths, payloads, snapshot));

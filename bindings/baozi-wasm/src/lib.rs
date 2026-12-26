@@ -24,7 +24,7 @@ use baozi::eval::meshlets;
 use baozi::eval::quality::analyze_scene_quality;
 use baozi::scene::{Positions, TexcoordValues};
 use baozi::{ImportLimits, ImportReport};
-use js_sys::{Array, Float32Array, Float64Array, Uint8Array, Uint32Array};
+use js_sys::{Array, Float32Array, Float64Array, JsString, Uint8Array, Uint32Array};
 use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
 
@@ -41,6 +41,36 @@ use self::scene::{
     InputBytes, SceneState, allocation, bundle_path, check_input, copy_input, index, load,
     load_bundle,
 };
+
+// Snapshot immutable JS strings once. Array getters can change between reads, and
+// wasm-bindgen would otherwise copy every UTF-8 payload before checking the budget.
+fn checked_paths(
+    paths: &Array,
+    count: u32,
+    mut remaining: u64,
+    exceeded: impl Fn() -> Failure,
+) -> Result<Vec<String>, Failure> {
+    let mut checked = Vec::new();
+    for index in 0..count {
+        let value = paths.get(index);
+        if !value.is_string() {
+            return Err(Failure::options("expected string file paths"));
+        }
+        let path: JsString = value.unchecked_into();
+        if u64::from(path.length()) > remaining {
+            return Err(exceeded());
+        }
+        for scalar in char::decode_utf16(path.iter()) {
+            let width = scalar.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8();
+            remaining = remaining.checked_sub(width as u64).ok_or_else(&exceeded)?;
+        }
+        checked
+            .try_reserve(1)
+            .map_err(|_| allocation("paths", count as usize))?;
+        checked.push(path);
+    }
+    Ok(checked.into_iter().map(String::from).collect())
+}
 
 /// Owns one validated Baozi scene and its browser resource limits.
 #[wasm_bindgen]
@@ -75,13 +105,31 @@ impl WasmScene {
     #[wasm_bindgen(js_name = loadBundle)]
     pub fn load_bundle(
         primary: &str,
-        paths: Vec<String>,
+        paths: Array,
         payloads: Array,
         options: JsValue,
     ) -> Result<WasmScene, JsValue> {
         let options: LoadOptions = decode_options(options)?;
         let limits = ImportLimits::from(options.limits);
-        let payloads = (0..payloads.length()).map(|index| {
+        let count = paths.length();
+        ImportLimits::check_count("files", count as usize, limits.max_files)
+            .map_err(Failure::from)?;
+        if count != payloads.length() {
+            return Err(
+                Failure::options("bundle paths and payloads must have the same length").into(),
+            );
+        }
+        let path_limit = limits
+            .max_asset_observation_bytes
+            .min(limits.max_total_bytes);
+        let paths = checked_paths(&paths, count, path_limit, || {
+            Failure::new(
+                "limitExceeded",
+                "import.limit_exceeded",
+                "bundle paths exceed the UTF-8 byte limit",
+            )
+        })?;
+        let payloads = (0..count).map(|index| {
             payloads
                 .get(index)
                 .dyn_into::<Uint8Array>()

@@ -7,20 +7,20 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple,
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple,
 };
 use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
 
 use crate::error;
+use crate::extract::{self, CHUNK_CODE_POINTS};
 
-const CHUNK_CODE_POINTS: usize = 16_384;
 const MAX_CONTAINER_DEPTH: usize = 256;
 
 pub(super) fn encode_text(text: &Bound<'_, PyString>, limit: usize) -> PyResult<Vec<u8>> {
     let mut output = RequestBuffer::new(limit);
     // At most four UTF-8 bytes per code point. Only encode the whole request
     // when this upper bound fits the budget.
-    visit_utf8(text, limit, limit / 4, |bytes| {
+    visit_utf8(text, limit, |bytes| {
         output
             .write_all(bytes)
             .map_err(|err| write_error(text.py(), err))
@@ -49,7 +49,6 @@ pub(super) fn encode_mapping(request: &Bound<'_, PyAny>, limit: usize) -> PyResu
 fn visit_utf8(
     text: &Bound<'_, PyString>,
     limit: usize,
-    direct_code_points: usize,
     mut visit: impl FnMut(&[u8]) -> PyResult<()>,
 ) -> PyResult<()> {
     let py = text.py();
@@ -57,24 +56,14 @@ fn visit_utf8(
     if length > limit {
         return Err(request_limit(py));
     }
-    if length <= direct_code_points {
-        let bytes = text
-            .encode_utf8()
-            .map_err(|err| conversion_error(py, err))?;
+    if let Some(bytes) =
+        extract::direct_utf8(text, length, limit).map_err(|err| conversion_error(py, err))?
+    {
         return visit(bytes.as_bytes());
     }
 
-    // Use the built-in str slicing implementation, including for subclasses.
-    // Both slicing and encode_utf8 are available with abi3-py39.
-    let get_slice = py.get_type::<PyString>().getattr("__getitem__")?;
-    let slice_type = py.get_type::<PySlice>();
-    for start in (0..length).step_by(CHUNK_CODE_POINTS) {
-        let end = start.saturating_add(CHUNK_CODE_POINTS).min(length);
-        let slice = slice_type.call1((start, end, 1))?;
-        let chunk = get_slice.call1((text, slice))?.cast_into::<PyString>()?;
-        let bytes = chunk
-            .encode_utf8()
-            .map_err(|err| conversion_error(py, err))?;
+    for chunk in extract::utf8_chunks(text, length, CHUNK_CODE_POINTS)? {
+        let (bytes, _) = chunk.map_err(|err| conversion_error(py, err))?;
         visit(bytes.as_bytes())?;
     }
     Ok(())
@@ -184,6 +173,7 @@ impl<'py> JsonEncoder<'py> {
         // Python's items() is a lazy view for dict and the Mapping ABC. The
         // PyO3 mapping.items() helper would materialize a list of every pair.
         for (index, item) in value.call_method0("items")?.try_iter()?.enumerate() {
+            extract::checkpoint(self.py, index)?;
             let mut pair = item?.try_iter()?;
             let (Some(key), Some(value), None) = (
                 pair.next().transpose()?,
@@ -211,6 +201,7 @@ impl<'py> JsonEncoder<'py> {
     fn array(&mut self, value: &Bound<'py, PyAny>) -> PyResult<()> {
         self.append(b"[")?;
         for (index, item) in value.try_iter()?.enumerate() {
+            extract::checkpoint(self.py, index)?;
             if index != 0 {
                 self.append(b",")?;
             }
@@ -222,8 +213,7 @@ impl<'py> JsonEncoder<'py> {
     fn string(&mut self, value: &Bound<'py, PyString>) -> PyResult<()> {
         self.append(b"\"")?;
         let limit = self.output.remaining().saturating_sub(1);
-        let direct = (limit / 4).min(CHUNK_CODE_POINTS);
-        visit_utf8(value, limit, direct, |bytes| {
+        visit_utf8(value, limit, |bytes| {
             self.output
                 .write_escaped(bytes)
                 .map_err(|err| write_error(self.py, err))
@@ -266,12 +256,7 @@ impl<'py> JsonEncoder<'py> {
         let decimal = int_type
             .call_method1("__repr__", (value,))?
             .cast_into::<PyString>()?;
-        visit_utf8(
-            &decimal,
-            limit,
-            (limit / 4).min(CHUNK_CODE_POINTS),
-            |bytes| self.append(bytes),
-        )
+        visit_utf8(&decimal, limit, |bytes| self.append(bytes))
     }
 
     fn float(&mut self, value: &Bound<'py, PyFloat>) -> PyResult<()> {

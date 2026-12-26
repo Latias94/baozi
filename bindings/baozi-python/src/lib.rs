@@ -10,6 +10,7 @@ mod buffer;
 mod control;
 mod error;
 mod export;
+mod extract;
 mod mesh;
 mod model;
 mod options;

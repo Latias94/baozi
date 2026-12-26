@@ -1,15 +1,18 @@
 use std::sync::Arc;
 
 use baozi::eval::{
-    ContactAuditReport as CoreContactReport, ContactBody as CoreBody, ContactClassification,
-    ContactDiagnostics as CoreDiagnostics, ContactMatingExemption as CoreExemption,
-    ContactPairReport as CorePair, ContactStatusCounts as CoreCounts, ContactUnknownReason,
+    ContactAuditConfig, ContactAuditReport as CoreContactReport, ContactBody as CoreBody,
+    ContactClassification, ContactDiagnostics as CoreDiagnostics,
+    ContactMatingExemption as CoreExemption, ContactPairReport as CorePair,
+    ContactStatusCounts as CoreCounts, ContactUnknownReason,
 };
 use baozi::model::MatingRelation;
 use baozi::scene::NodeId;
 use baozi::{CancellationToken, EvalError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyString, PyTuple};
+
+use crate::{error, extract};
 
 const METADATA_MATING_BAND_METERS: f64 = 0.0002;
 
@@ -46,8 +49,8 @@ impl ContactMatingExemption {
         reason = "public Python declaration fields"
     )]
     fn new(
-        target_leaf_nodes: Vec<u32>,
-        child_leaf_nodes: Vec<u32>,
+        target_leaf_nodes: &Bound<'_, PyAny>,
+        child_leaf_nodes: &Bound<'_, PyAny>,
         reference_node: u32,
         plane_point_local: [f64; 3],
         plane_normal_local: [f64; 3],
@@ -57,11 +60,29 @@ impl ContactMatingExemption {
         footprint_max_uv: [f64; 2],
         expected_gap_meters: f64,
         band_tolerance_meters: f64,
-        label: Option<String>,
-    ) -> Self {
-        Self(Arc::new(CoreExemption {
-            target_leaf_nodes: target_leaf_nodes.into_iter().map(NodeId::new).collect(),
-            child_leaf_nodes: child_leaf_nodes.into_iter().map(NodeId::new).collect(),
+        label: Option<&Bound<'_, PyString>>,
+    ) -> PyResult<Self> {
+        let config = ContactAuditConfig::default();
+        let mut remaining = config.max_memory_bytes - size_of::<CoreExemption>();
+        let py = target_leaf_nodes.py();
+        let exceeded = || error::eval(py, EvalError::LimitExceeded("contact mating exemptions"));
+        let mut nodes = |input: &Bound<'_, PyAny>| {
+            extract::sequence(
+                input,
+                config.max_bodies,
+                &mut remaining,
+                exceeded,
+                |node, _| node.extract().map(NodeId::new),
+            )
+        };
+        let target_leaf_nodes = nodes(target_leaf_nodes)?;
+        let child_leaf_nodes = nodes(child_leaf_nodes)?;
+        let label = label
+            .map(|text| extract::text(text, &mut remaining, exceeded))
+            .transpose()?;
+        Ok(Self(Arc::new(CoreExemption {
+            target_leaf_nodes,
+            child_leaf_nodes,
             reference_node: NodeId::new(reference_node),
             plane_point_local,
             plane_normal_local,
@@ -72,7 +93,7 @@ impl ContactMatingExemption {
             expected_gap_meters,
             band_tolerance_meters,
             label,
-        }))
+        })))
     }
 
     #[getter]

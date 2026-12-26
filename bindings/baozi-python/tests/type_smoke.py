@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 
 def smoke(path: Path, data: bytes) -> None:
     limits = ImportLimits(max_file_bytes=4_000_000, max_asset_observation_bytes=8_192)
-    pipeline: PipelineOptions = {"triangulate": True, "generate_normals": True}
+    pipeline: PipelineOptions = {"triangulate": True, "generate_normals": True, "target_space": "wgpu"}
     token = CancellationToken()
     assert_type(token.is_cancelled, bool)
 
@@ -157,6 +157,7 @@ def smoke(path: Path, data: bytes) -> None:
                 assert_type(interface["shape"], Union[tuple[int], tuple[int, int]])
                 assert_type(interface["version"], Literal[3])
             assert_type(primitive.normals(), Optional[NDArray[np.float32]])
+            assert_type(primitive.tangents(), Optional[NDArray[np.float32]])
             assert_type(primitive.normal_domain, Optional[Literal["vertex", "corner", "face", "unknown"]])
             assert_type(primitive.texcoords(set=1), Optional[NDArray[np.float32]])
             assert_type(primitive.texcoord_sets, list[TexcoordInfo])
