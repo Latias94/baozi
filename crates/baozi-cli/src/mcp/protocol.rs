@@ -188,13 +188,22 @@ impl Response {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum Body {
-    Result { result: Value },
-    Error { error: RpcError },
+    Result {
+        result: Value,
+        #[serde(skip)]
+        committed_head: Option<Box<baozi::session::SessionHead>>,
+    },
+    Error {
+        error: RpcError,
+    },
 }
 
 impl Body {
     pub(super) fn result(result: Value) -> Self {
-        Self::Result { result }
+        Self::Result {
+            result,
+            committed_head: None,
+        }
     }
 
     pub(super) fn error(code: i32, message: impl Into<String>) -> Self {

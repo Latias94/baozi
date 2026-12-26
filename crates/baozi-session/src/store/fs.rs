@@ -190,12 +190,14 @@ impl FsStore {
         Ok(store)
     }
 
-    /// Opens an existing session and validates its committed object graph.
+    /// Opens an existing session and validates its committed object graph. An unfinished
+    /// workspace publish is reconciled against the visible HEAD before returning.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, SessionError> {
         Self::open_with_control(root, false, &SessionControl::default())
     }
 
     /// Opens and validates an existing session using only read handles and shared locks.
+    /// Pending workspace recovery requires a writable open.
     pub fn open_read_only(root: impl AsRef<Path>) -> Result<Self, SessionError> {
         Self::open_with_control(root, true, &SessionControl::default())
     }
@@ -218,7 +220,6 @@ impl FsStore {
         };
         let handle = Store::from(store.clone());
         let maint = handle.maint(false, control)?;
-        let head = maint.commit(false, control)?.read_head()?;
         if read_file(
             &store.root.join("FORMAT"),
             ReadLength::Exact(FORMAT.len() as u64),
@@ -233,6 +234,7 @@ impl FsStore {
         for name in LAYOUT_DIRS {
             store.directory(name)?;
         }
+        let head = maint.workspace_commit(control)?.read_head()?;
         reachable(&maint, &head, control)?;
         Ok(store)
     }
@@ -389,7 +391,7 @@ fn encode_record(value: &impl serde::Serialize) -> Result<Vec<u8>, SessionError>
     Ok(bytes)
 }
 
-fn stage_record(
+pub(crate) fn stage_record(
     directory: &Path,
     stem: &str,
     value: &impl serde::Serialize,
@@ -401,7 +403,7 @@ fn stage_record(
     Ok(temp)
 }
 
-fn read_record<T: serde::de::DeserializeOwned>(
+pub(crate) fn read_record<T: serde::de::DeserializeOwned>(
     path: &Path,
     control: &SessionControl,
 ) -> Result<T, SessionError> {

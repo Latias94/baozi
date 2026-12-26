@@ -22,9 +22,9 @@ mod pins;
 mod tests;
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-pub(crate) use fs::checked_root;
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use fs::{FaultInjector, FaultPoint, FsStore};
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) use fs::{checked_root, read_record, stage_record};
 pub use memory::MemoryStore;
 
 const MAX_STRUCTURED_BYTES: u64 = 64 * 1024 * 1024;
@@ -303,6 +303,26 @@ impl Maintenance<'_> {
         self.control.check()
     }
 
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) fn workspace_commit(
+        &self,
+        control: &SessionControl,
+    ) -> Result<CommitGuard<'_>, SessionError> {
+        let guard = self.commit(false, control)?;
+        if let Some(root) = self.store.root()
+            && crate::disk_recipe::pending(root)?
+        {
+            drop(guard);
+            if self.read_only {
+                return Err(crate::error::corrupt(
+                    "unfinished workspace publication requires writable recovery",
+                ));
+            }
+            return self.commit(true, control);
+        }
+        Ok(guard)
+    }
+
     pub(crate) fn commit(
         &self,
         exclusive: bool,
@@ -318,11 +338,20 @@ impl Maintenance<'_> {
                 _file: store.lock_commit(exclusive, control)?,
             },
         };
-        Ok(CommitGuard {
+        let guard = CommitGuard {
             lock,
             exclusive,
             control: self.control,
-        })
+        };
+        // No publication, GC or generation rotation may pass an unfinished workspace write.
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        if exclusive
+            && let Some(root) = self.store.root()
+            && crate::disk_recipe::pending(root)?
+        {
+            crate::disk_recipe::reconcile(self, root, &guard.read_head()?, control)?;
+        }
+        Ok(guard)
     }
 
     pub(crate) fn put_object(
@@ -525,7 +554,7 @@ impl Maintenance<'_> {
         match self.store {
             Store::Memory(store) => {
                 self.control.check()?;
-                store.pin(instance_id, artifacts, max_ephemeral_pins)?;
+                store.pin(instance_id, artifacts, max_ephemeral_pins, self.control)?;
                 Ok(None)
             }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -645,7 +674,7 @@ fn lock_timeout(name: &str) -> SessionError {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn wait_for_lock<T>(
+pub(crate) fn wait_for_lock<T>(
     name: &str,
     control: &SessionControl,
     mut attempt: impl FnMut() -> Result<Option<T>, SessionError>,
@@ -657,6 +686,7 @@ fn wait_for_lock<T>(
     loop {
         control.check()?;
         if let Some(lock) = attempt()? {
+            control.check()?;
             return Ok(lock);
         }
         let remaining = control.lock_timeout.saturating_sub(start.elapsed());
@@ -673,7 +703,7 @@ fn wait_for_lock<T>(
 }
 
 #[cfg(target_family = "wasm")]
-fn wait_for_lock<T>(
+pub(crate) fn wait_for_lock<T>(
     name: &str,
     control: &SessionControl,
     attempt: impl FnOnce() -> Result<Option<T>, SessionError>,

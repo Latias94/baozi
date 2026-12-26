@@ -44,7 +44,9 @@ impl FsStore {
         for entry in fs::read_dir(&self.root).map_err(|error| io_error(&self.root, error))? {
             control.check()?;
             let entry = entry.map_err(|error| io_error(&self.root, error))?;
-            if temp_name(&entry.file_name(), "HEAD") {
+            if temp_name(&entry.file_name(), "HEAD")
+                || temp_name(&entry.file_name(), "PUBLISH.json")
+            {
                 remove_file(&entry.path())?;
                 report.removed_temps += 1;
             }

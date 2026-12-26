@@ -337,6 +337,14 @@ pub(super) fn restore_workspace(
         .parent()
         .filter(|parent| parent.is_absolute())
         .ok_or_else(|| invalid("workspace requires an absolute recipe directory"))?;
+    if eval
+        .head
+        .disk_recipe
+        .as_ref()
+        .is_some_and(|binding| binding.entry != entry)
+    {
+        return Err(disk_changed());
+    }
     let files = FsModuleResolver::new(parent);
     let current = previous
         .and_then(|record| matching_tree(record, entry))
@@ -369,6 +377,9 @@ pub(super) fn restore_workspace(
     let mut write = DiskWrite::new(&files, eval.budget.model.max_recipe_bytes)?;
     write.include_tree(&wanted, TreeBase::History(current), eval.control)?;
     write.restore_extras(current, &wanted, eval.control)?;
+    if let Some(current) = current {
+        write.protect_history(current, eval.budget, eval.control)?;
+    }
     // A restored snapshot owns exactly the paths tracked at the target commit.
     if wanted.sources.is_empty() {
         wanted.binding.fingerprint.clear();

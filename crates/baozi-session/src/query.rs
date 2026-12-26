@@ -171,7 +171,7 @@ impl Evaluation<'_, '_> {
                 .space
                 .unit_scale_to_meters
                 .unwrap_or(1.0);
-            receipt.data = preview_summary(&request, id, meters_per_unit, &preview.report);
+            receipt.data = preview_summary(&request, id, meters_per_unit, &preview.report)?;
             let warning = inspection
                 .section_plane
                 .and_then(|plane| plane.outside_bounds(&preview.report.coverage, meters_per_unit));
@@ -225,7 +225,8 @@ fn preview_summary(
     id: &str,
     meters_per_unit: f64,
     report: &PreviewReport,
-) -> Value {
+) -> Result<Value, SessionError> {
+    let (mode, shading) = request.resolve_render_style()?;
     let coverage = &report.coverage;
     let bounds = coverage
         .bounds_min
@@ -241,9 +242,9 @@ fn preview_summary(
         PreviewLayout::Single(_) => "single",
         _ => "unknown",
     };
-    json!({
-        "recipe_rev": id, "bounds": bounds, "mode": request.mode(), "layout": layout,
-        "shading": request.shading.unwrap_or_default(),
+    Ok(json!({
+        "recipe_rev": id, "bounds": bounds, "mode": mode, "layout": layout,
+        "shading": shading,
         "view": (layout == "single").then(|| request.view.unwrap_or(crate::RenderView::Iso)),
         "camera": "orthographic", "width": report.width, "height": report.height,
         "coverage": {
@@ -255,7 +256,7 @@ fn preview_summary(
         "panels": report.panels.iter().map(|panel| json!({
             "view": panel.view.label().to_ascii_lowercase(), "covered_pixels": panel.covered_pixels,
         })).collect::<Vec<_>>(),
-    })
+    }))
 }
 
 pub(crate) fn lookup_artifacts(

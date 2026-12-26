@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use baozi_core::SharedBytes;
 use baozi_import::{AssetHandle, AssetIo, AssetPath, ImportLimits, IoError};
@@ -108,10 +108,18 @@ enum Source<'a> {
     Native(Box<NativeSource>),
 }
 
+// Serialize loads of one path only. A successful lookup may cache a missing file.
+#[derive(Default)]
+enum Snapshot {
+    #[default]
+    Empty,
+    Ready(Option<SharedBytes>),
+}
+
 pub(super) struct Capture<'a> {
     source: Source<'a>,
     // Reuse successful and missing snapshots across imports without sharing scopes.
-    cache: Mutex<Files>,
+    cache: Mutex<BTreeMap<AssetPath, Arc<Mutex<Snapshot>>>>,
 }
 
 impl<'a> Capture<'a> {
@@ -166,35 +174,24 @@ impl<'a> Capture<'a> {
         })
     }
 
-    fn open(
+    fn load(
         &self,
         path: &AssetPath,
-        limit: usize,
         control: &SessionControl,
+        reserve: impl FnOnce(usize) -> Result<(), IoError>,
     ) -> Result<Option<SharedBytes>, IoError> {
-        let mut cache = self.cache.lock().expect("asset snapshot cache");
-        if let Some(bytes) = cache.get(path) {
-            check_limit(
-                "remaining asset bytes",
-                bytes.as_ref().map_or(0, SharedBytes::len),
-                limit,
-            )?;
-            return Ok(bytes.clone());
-        }
-        let bytes = match &self.source {
+        check_cancelled(control)?;
+        match &self.source {
             Source::Inline(files) => files
                 .get(path)
                 .map(|bytes| {
-                    check_limit("remaining asset bytes", bytes.len(), limit)?;
-                    Ok::<_, IoError>(SharedBytes::from(*bytes))
+                    reserve(bytes.len())?;
+                    Ok(SharedBytes::from(*bytes))
                 })
-                .transpose()?,
+                .transpose(),
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Source::Native(source) => source.snapshot(path, limit, &control.cancellation)?,
-        };
-        check_cancelled(control)?;
-        cache.insert(path.clone(), bytes.clone());
-        Ok(bytes)
+            Source::Native(source) => source.snapshot(path, &control.cancellation, reserve),
+        }
     }
 
     pub(super) fn input_protection(&self) -> InputProtection {
@@ -214,15 +211,20 @@ impl<'a> Capture<'a> {
     }
 
     pub(super) fn persist(self, ctx: &super::AssetContext<'_>) -> Result<(), SessionError> {
-        for bytes in self
+        for cell in self
             .cache
             .into_inner()
             .expect("asset snapshot cache")
-            .values()
-            .flatten()
+            .into_values()
         {
             ctx.control.check()?;
-            ctx.store.put_object(crate::ObjectKind::Asset, bytes)?;
+            let snapshot = Arc::into_inner(cell)
+                .expect("capture is no longer shared")
+                .into_inner()
+                .expect("asset snapshot");
+            if let Snapshot::Ready(Some(bytes)) = snapshot {
+                ctx.store.put_object(crate::ObjectKind::Asset, &bytes)?;
+            }
         }
         Ok(())
     }
@@ -334,7 +336,32 @@ impl<'a> ScopeIo<'a> {
             return self.refuse(path.as_str(), error);
         }
         check_cancelled(self.control)?;
+        let source = match self.source {
+            View::Capture(source) => source,
+            View::Locked(files) => {
+                let Some(bytes) = files.get(path) else {
+                    return self.refuse(path.as_str(), IoError::ExternalDenied);
+                };
+                check_limit(
+                    "primary asset bytes",
+                    bytes.as_ref().map_or(0, SharedBytes::len),
+                    max_bytes,
+                )?;
+                let mut state = self.state.lock().expect("asset scope");
+                check_cancelled(self.control)?;
+                state.accessed.insert(path.clone(), bytes.clone());
+                return Ok(bytes.clone());
+            }
+        };
+        let cell = {
+            let mut cache = source.cache.lock().expect("asset snapshot cache");
+            check_cancelled(self.control)?;
+            cache.entry(path.clone()).or_default().clone()
+        };
+        let mut snapshot = cell.lock().expect("asset snapshot");
+        check_cancelled(self.control)?;
         let mut state = self.state.lock().expect("asset scope");
+        check_cancelled(self.control)?;
         if let Some(bytes) = state.accessed.get(path) {
             check_limit(
                 "primary asset bytes",
@@ -343,38 +370,48 @@ impl<'a> ScopeIo<'a> {
             )?;
             return Ok(bytes.clone());
         }
-        let bytes = match self.source {
-            View::Capture(source) => {
-                let quota = state.quota.as_mut().expect("capture has a quota");
-                let result = quota.admit_file().and_then(|()| {
-                    let bytes =
-                        source.open(path, quota.max_bytes().min(max_bytes), self.control)?;
-                    quota.admit_bytes(bytes.as_ref().map_or(0, SharedBytes::len))?;
-                    Ok(bytes)
-                });
-                match result {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        state
-                            .refusal
-                            .get_or_insert_with(|| backend_error(path.as_str(), &error));
-                        return Err(error);
-                    }
-                }
+        let quota = state.quota.as_mut().expect("capture has a quota");
+        if let Err(error) = quota.admit_file() {
+            state
+                .refusal
+                .get_or_insert_with(|| backend_error(path.as_str(), &error));
+            return Err(error);
+        }
+        drop(state);
+        let mut charged = 0;
+        let mut reserve = |len| {
+            let mut state = self.state.lock().expect("asset scope");
+            check_cancelled(self.control)?;
+            let quota = state.quota.as_mut().expect("capture has a quota");
+            check_limit(
+                "remaining asset bytes",
+                len,
+                quota.max_bytes().min(max_bytes),
+            )?;
+            quota.admit_bytes(len)?;
+            charged = len;
+            Ok(())
+        };
+        let result = match &*snapshot {
+            Snapshot::Ready(bytes) => {
+                reserve(bytes.as_ref().map_or(0, SharedBytes::len)).map(|()| bytes.clone())
             }
-            View::Locked(files) => {
-                let Some(bytes) = files.get(path) else {
-                    state.refusal.get_or_insert_with(|| unpinned(path.as_str()));
-                    return Err(IoError::ExternalDenied);
-                };
-                check_limit(
-                    "primary asset bytes",
-                    bytes.as_ref().map_or(0, SharedBytes::len),
-                    max_bytes,
-                )?;
-                bytes.clone()
+            Snapshot::Empty => source.load(path, self.control, reserve),
+        };
+        let mut state = self.state.lock().expect("asset scope");
+        let bytes = match check_cancelled(self.control).and(result) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let quota = state.quota.as_mut().expect("capture has a quota");
+                quota.remaining_files += 1;
+                quota.remaining_bytes += charged;
+                state
+                    .refusal
+                    .get_or_insert_with(|| backend_error(path.as_str(), &error));
+                return Err(error);
             }
         };
+        *snapshot = Snapshot::Ready(bytes.clone());
         state.accessed.insert(path.clone(), bytes.clone());
         Ok(bytes)
     }
@@ -412,4 +449,34 @@ fn check_cancelled(control: &SessionControl) -> Result<(), IoError> {
         return Err(IoError::Cancelled);
     }
     Ok(())
+}
+
+#[test]
+fn snapshot_quota_is_refunded_on_failure_and_charged_once_under_contention() {
+    let budget = SessionBudget::default();
+    let control = SessionControl::default();
+    let ingest = AssetIngest {
+        files: [("part.bin".into(), vec![1, 2, 3])].into(),
+        ..Default::default()
+    };
+    let capture = Capture::new(Some(&ingest), &budget, &control).unwrap();
+    let mut quota = Quota {
+        remaining_bytes: 3,
+        remaining_files: 1,
+        max_file_bytes: 3,
+    };
+    let io = ScopeIo::capture(&capture, &mut quota, &control);
+    let path = AssetPath::new("part.bin").unwrap();
+    assert!(matches!(
+        io.admit_bounded(&path, 2),
+        Err(IoError::LimitExceeded { .. })
+    ));
+    let read = || io.admit(&path).unwrap().unwrap();
+    std::thread::scope(|scope| {
+        let other = scope.spawn(read);
+        assert!(read().ptr_eq(&other.join().unwrap()));
+    });
+    assert_eq!(io.files().len(), 1);
+    assert_eq!(quota.remaining_files, 0);
+    assert_eq!(quota.remaining_bytes, 0);
 }

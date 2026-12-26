@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{SessionControl, SessionError, SessionErrorKind as Kind};
 
-use super::super::paths::{path_key, same_identity, same_version};
+use super::super::paths::{DirectoryIdentity, path_key, same_version};
 use super::super::{
     MaterializationReport, MaterializationStatus, MaterializedFileOutcome as Outcome,
     MaterializedFileStatus,
@@ -36,7 +36,7 @@ pub(super) fn publish_checked(
             if plan
                 .guard
                 .inspect(&path)
-                .is_ok_and(|m| m.is_some_and(|m| same_identity(&identity, &m)))
+                .is_ok_and(|m| m.is_some_and(|m| identity.matches(&path, &m).unwrap_or(false)))
             {
                 let _ = fs::remove_dir(path);
             }
@@ -66,7 +66,7 @@ fn stage_and_publish(
     plan: &Plan<'_>,
     outcomes: &mut [Outcome],
     control: &SessionControl,
-    directories: &mut Vec<(PathBuf, Metadata)>,
+    directories: &mut Vec<(PathBuf, DirectoryIdentity)>,
     confirm_head: impl FnOnce() -> Result<(), SessionError>,
 ) -> Result<(), SessionError> {
     // Preflight the original target versions before creating any directories. Then lock
@@ -189,7 +189,7 @@ fn failure_outcome(error: &SessionError) -> Outcome {
 fn create_parents(
     guard: &Guard,
     parent: &Path,
-    created: &mut Vec<(PathBuf, Metadata)>,
+    created: &mut Vec<(PathBuf, DirectoryIdentity)>,
 ) -> Result<(), SessionError> {
     let mut missing = Vec::new();
     for path in parent.ancestors() {
@@ -213,7 +213,10 @@ fn create_parents(
             .filter(Metadata::is_dir)
             .ok_or_else(|| conflict(path, "output directory changed while creating it"))?;
         if made {
-            created.push((path.to_owned(), metadata));
+            created.push((
+                path.to_owned(),
+                DirectoryIdentity::capture(path, &metadata)?,
+            ));
         }
     }
     Ok(())

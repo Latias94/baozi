@@ -35,7 +35,7 @@ impl FileIdentity {
 
     pub(super) fn read_output(path: &Path) -> io::Result<Self> {
         let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
+            Ok(metadata) if crate::session_support::is_reparse_redirect(&metadata) => {
                 return Err(io::Error::other(format!(
                     "output is a symlink: {}",
                     path.display()
@@ -270,4 +270,26 @@ fn resolve_path(path: PathBuf, depth: usize) -> io::Result<PathBuf> {
         io::ErrorKind::NotFound,
         "filesystem root not found",
     ))
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn output_identity_rejects_redirects() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let target = root.join("target");
+    let alias = root.join("alias");
+    fs::create_dir(&target).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .current_dir(&root)
+            .args(["/c", "mklink", "/J", "alias", "target"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(FileIdentity::read_output(&alias).is_err());
 }

@@ -49,7 +49,14 @@ pub(crate) fn run(args: McpArgs) -> ExitCode {
         if let Some(entry) = &entry {
             disk::refresh(entry, &session, &control, &roots)?;
         }
-        transport::serve(&session, &control, &roots, &active, limit)?;
+        transport::serve(
+            &session,
+            &control,
+            &roots,
+            &active,
+            limit,
+            std::time::Duration::from_millis(args.drain_timeout_ms),
+        )?;
         Ok(())
     })();
     if let Err(error) = &result {

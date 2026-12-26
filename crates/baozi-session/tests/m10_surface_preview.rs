@@ -257,6 +257,29 @@ fn session_renders_orbit_studio_focus_ghost_opacity_and_sections_at_rest_and_at_
         ]
     }));
     assert!(apply.committed, "{:?}", apply.gate_failures);
+    use baozi_session::{QueryKind, RenderMode, RenderQuery, RenderShading};
+    let mut query = RenderQuery::default();
+    query.size = Some(96);
+    query.mode = Some(RenderMode::ShadedWith(RenderShading::Toon));
+    for shading in [None, Some(RenderShading::Toon)] {
+        query.shading = shading;
+        let request = SessionRequest::Query(QueryKind::Render(query.clone()));
+        let wire = json!(request);
+        assert_eq!(wire["mode"], "shaded");
+        assert_eq!(wire["shading"], "toon");
+        let receipt = session.execute(request, &control).unwrap();
+        assert_eq!(receipt.data["mode"], "shaded");
+        assert_eq!(receipt.data["shading"], "toon");
+        assert_eq!(receipt.artifacts, run(wire).artifacts);
+    }
+    query.shading = Some(RenderShading::Matcap);
+    assert_eq!(
+        session
+            .execute(SessionRequest::Query(QueryKind::Render(query)), &control)
+            .unwrap_err()
+            .kind,
+        SessionErrorKind::InvalidRequest
+    );
     let mut base = json!({"filename":"view.png", "mode":"shaded", "view":"front", "size":96,
         "show_overlay":false, "show_grid":false});
     let preview = |render: &Value, pose: &Value| {

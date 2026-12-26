@@ -22,7 +22,9 @@ use crate::{
 };
 
 mod import_scan;
+mod journal;
 mod write;
+pub(crate) use journal::{pending, reconcile};
 pub(crate) use write::{DiskWrite, SourceBatch, TreeBase};
 
 /// A disk observation relative to the last verified session binding.
