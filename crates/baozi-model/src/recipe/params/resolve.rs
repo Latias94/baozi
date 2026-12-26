@@ -186,7 +186,7 @@ fn select_values(
                     ),
                     _ => TextError::from(error),
                 };
-                let decl = declaration(&decls, name).map_err(locate)?;
+                let decl = declaration(&decls, name)?;
                 ledger.charge_memory(name.len())?;
                 ledger.charge_memory(value.byte_len())?;
                 if source_map.is_some() {
@@ -232,7 +232,7 @@ fn merge_overrides(
     decls: &BTreeMap<String, ParamDecl>,
     ledger: &mut ModelLedger,
     limits: &TemplateBudget,
-) -> Result<(), ModelError> {
+) -> Result<(), TextError> {
     let mut bytes = 0;
     match external {
         Overrides::Typed(values) => {
@@ -249,7 +249,7 @@ fn merge_overrides(
             for (name, raw) in pairs {
                 charge_override(&mut bytes, name, raw.len(), limits)?;
                 if seen.contains(name.as_str()) {
-                    return Err(duplicate_override(name));
+                    return Err(duplicate_override(name).into());
                 }
                 let decl = declaration(decls, name)?;
                 ledger.charge_memory(entry_bytes)?;
@@ -297,10 +297,10 @@ fn duplicate_override(name: &str) -> ModelError {
 fn declaration<'a>(
     decls: &'a BTreeMap<String, ParamDecl>,
     name: &str,
-) -> Result<&'a ParamDecl, ModelError> {
+) -> Result<&'a ParamDecl, TextError> {
     decls
         .get(name)
-        .ok_or_else(|| invalid(format!("params.{name}: unknown parameter override")))
+        .ok_or_else(|| TextError::unknown_override(name))
 }
 
 fn check_override(decl: &ParamDecl, name: &str, value: &ParamValue) -> Result<(), ModelError> {
@@ -383,7 +383,9 @@ impl Resolver<'_> {
             return self
                 .marker(value, scalar, material_selector)
                 .map_err(|mut failure| {
-                    failure.prefix_path = true;
+                    if matches!(failure.site, ResolveSite::Value) {
+                        failure.site = ResolveSite::Marker;
+                    }
                     failure
                 });
         }
@@ -397,7 +399,7 @@ impl Resolver<'_> {
                     let mut error = ResolveError::from(invalid(
                         "template marker is forbidden at this literal position",
                     ));
-                    error.prefix_path = true;
+                    error.site = ResolveSite::Marker;
                     return Err(error);
                 }
                 // Resolve a templated joint discriminator before choosing the limits shape.
@@ -449,12 +451,13 @@ impl Resolver<'_> {
         }
         if self.account_work
             && shape == Shape::Record(RecordKind::KinematicJoint)
-            && value.get("actuator").is_some_and(Value::is_object)
+            && (value.get("actuator").is_some_and(Value::is_object)
+                || value.get("mimic").is_some_and(Value::is_object))
         {
             // Validate resolved settings while the joint's source path is still available.
             decode::charge_decode(self.ledger, value)?;
             if let Ok(joint) = JointAuthoringDef::deserialize(&*value) {
-                joint.validate_actuator()?;
+                joint.validate_settings()?;
             }
         }
         Ok(())
@@ -528,8 +531,11 @@ impl Resolver<'_> {
                     &mut self.steps,
                     matches!(scalar, Scalar::U64),
                 )
-                .map_err(|(error, expression_offset)| ResolveError {
-                    expression_offset: Some(expression_offset),
+                .map_err(|(error, expression_offset, code)| ResolveError {
+                    site: ResolveSite::Expression {
+                        offset: expression_offset,
+                        code,
+                    },
                     ..ResolveError::from(error)
                 })?,
                 scalar,
@@ -555,8 +561,16 @@ impl Resolver<'_> {
 struct ResolveError {
     error: ModelError,
     path: Vec<PathSegment>,
-    expression_offset: Option<usize>,
-    prefix_path: bool,
+    site: ResolveSite,
+}
+
+enum ResolveSite {
+    Value,
+    Marker,
+    Expression {
+        offset: usize,
+        code: Option<&'static str>,
+    },
 }
 
 impl From<ModelError> for ResolveError {
@@ -564,8 +578,7 @@ impl From<ModelError> for ResolveError {
         Self {
             error,
             path: Vec::new(),
-            expression_offset: None,
-            prefix_path: false,
+            site: ResolveSite::Value,
         }
     }
 }
@@ -573,7 +586,7 @@ impl From<ModelError> for ResolveError {
 impl ResolveError {
     fn locate(mut self, source_map: Option<&TextSourceMap>) -> TextError {
         self.path.reverse();
-        if self.prefix_path {
+        if !matches!(self.site, ResolveSite::Value) {
             let mut path = String::from("$");
             for segment in &self.path {
                 match segment {
@@ -589,9 +602,17 @@ impl ResolveError {
             }
             self.error = at(self.error, &path);
         }
-        match source_map {
-            Some(map) => map.located_error(self.error, self.path, self.expression_offset, false),
+        let (offset, code) = match self.site {
+            ResolveSite::Expression { offset, code } => (Some(offset), code),
+            _ => (None, None),
+        };
+        let error = match source_map {
+            Some(map) => map.located_error(self.error, self.path, offset, false),
             None => self.error.into(),
+        };
+        match code {
+            Some(code) => error.with_code(code),
+            None => error,
         }
     }
 }

@@ -79,6 +79,22 @@ pub trait SourceResolver {
 
     /// Returns the UTF-8 source for a logical module, or `None` when unavailable.
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError>;
+
+    /// Resolves within the remaining source budget. I/O providers should bound reads too.
+    fn resolve_bounded(
+        &self,
+        logical_ref: &str,
+        max_bytes: usize,
+    ) -> Result<Option<String>, ModelError> {
+        let source = self.resolve(logical_ref)?;
+        if source.as_ref().is_some_and(|s| s.len() > max_bytes) {
+            return Err(ModelError::new(
+                ModelErrorKind::BudgetExceeded,
+                "module exceeds the remaining BZI source byte budget",
+            ));
+        }
+        Ok(source)
+    }
 }
 
 /// Module source provider for parsers that only need the embedded standard library.

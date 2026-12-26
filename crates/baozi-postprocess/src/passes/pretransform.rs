@@ -53,7 +53,7 @@ impl PostProcessPass for PreTransformVertices {
         let mut meshes = BakedMeshes::new(scene.meshes.len())?;
         for (index, instance) in scene.mesh_instances.iter().enumerate() {
             ctx.check_cancelled()?;
-            let mesh = scene
+            scene
                 .mesh(instance.mesh)
                 .ok_or_else(|| PostProcessError::invalid("mesh instance has an invalid mesh ID"))?;
             let world = worlds
@@ -72,7 +72,7 @@ impl PostProcessPass for PreTransformVertices {
                 continue;
             }
 
-            let Some(variant) = meshes.stage(instance.mesh, mesh, world, false, ctx)? else {
+            let Some(variant) = meshes.stage(instance.mesh, world, false, ctx)? else {
                 ctx.warn(
                     self.name(),
                     format!(
@@ -88,9 +88,9 @@ impl PostProcessPass for PreTransformVertices {
             return Ok(());
         }
 
-        let mesh_ids = meshes.prepare_ids(scene, ctx)?;
+        let meshes = meshes.prepare(scene, ctx)?;
         let root = NodeId(arena_index(scene.nodes.len())?);
-        let mut baked_instances = Vec::new();
+        let mut baked_instances = reserved(placements.len())?;
         for (index, placement) in placements.iter().enumerate() {
             if placement.is_some() {
                 baked_instances.push(MeshInstanceId(arena_index(index)?));
@@ -100,7 +100,7 @@ impl PostProcessPass for PreTransformVertices {
         scene.roots.try_reserve(1)?;
         ctx.check_cancelled()?;
 
-        meshes.commit(scene, &mesh_ids, ctx);
+        let mesh_ids = meshes.commit(scene, ctx);
         for node in &mut scene.nodes {
             node.mesh_instances
                 .retain(|id| placements.get(id.index()).is_none_or(Option::is_none));
@@ -123,7 +123,7 @@ type BakeKey = (MeshId, [[u32; 4]; 4]);
 pub(super) struct BakedMeshes {
     retained: Vec<bool>,
     by_transform: HashMap<BakeKey, usize>,
-    variants: Vec<(MeshId, LogicalMesh)>,
+    variants: Vec<(MeshId, BakeTransform)>,
 }
 
 impl BakedMeshes {
@@ -142,7 +142,6 @@ impl BakedMeshes {
     pub(super) fn stage(
         &mut self,
         id: MeshId,
-        mesh: &LogicalMesh,
         world: Mat4,
         allow_singular: bool,
         ctx: &PassContext<'_>,
@@ -163,27 +162,52 @@ impl BakedMeshes {
         self.variants.try_reserve(1)?;
         self.by_transform.try_reserve(1)?;
         ctx.check_cancelled()?;
-        let mut mesh = mesh.clone();
-        for primitive in &mut mesh.primitives {
-            ctx.check_cancelled()?;
-            transform.primitive(primitive, ctx)?;
-        }
         let variant = self.variants.len();
-        self.variants.push((id, mesh));
+        self.variants.push((id, transform));
         self.by_transform.insert(key, variant);
         Ok(Some(variant))
     }
 
-    pub(super) fn prepare_ids(
-        &mut self,
+    // Wait until every retained placement is known. The first variant may reuse
+    // the source slot, but all variants require a temporary clone before commit.
+    pub(super) fn prepare(
+        mut self,
         scene: &mut Scene,
         ctx: &PassContext<'_>,
-    ) -> Result<Vec<MeshId>, PostProcessError> {
-        let mut mesh_ids = reserved(self.variants.len())?;
+    ) -> Result<PreparedMeshes, PostProcessError> {
+        let mut budget = ctx.budget();
+        let mut charge_geometry = |mesh: &LogicalMesh| -> Result<(), PostProcessError> {
+            for p in &mesh.primitives {
+                ctx.check_cancelled()?;
+                budget.max_vertices = budget
+                    .max_vertices
+                    .checked_sub(p.positions.len())
+                    .ok_or_else(|| bake_limit("vertices"))?;
+                budget.max_indices = budget
+                    .max_indices
+                    .checked_sub(p.corner_count())
+                    .ok_or_else(|| bake_limit("indices"))?;
+            }
+            Ok(())
+        };
+        for mesh in &scene.meshes {
+            charge_geometry(mesh)?;
+        }
+        let mut ids = reserved(self.variants.len())?;
         let mut next = scene.meshes.len();
-        for (index, (source, _)) in self.variants.iter().enumerate() {
-            checkpoint(Some(ctx), index)?;
+        for (source, _) in &self.variants {
+            ctx.check_cancelled()?;
+            let mesh = &scene[*source];
+            if budget.max_memory_bytes != usize::MAX {
+                let bytes = super::clone_bytes::mesh(mesh, &|| ctx.check_cancelled())?;
+                budget.max_memory_bytes = budget
+                    .max_memory_bytes
+                    .checked_sub(bytes)
+                    .and_then(|n| n.checked_sub(size_of::<LogicalMesh>()))
+                    .ok_or_else(|| bake_limit("memory"))?;
+            }
             let id = if std::mem::replace(&mut self.retained[source.index()], true) {
+                charge_geometry(mesh)?;
                 let id = MeshId::try_from(next)
                     .map_err(|_| PostProcessError::invalid("scene arena exceeds u32 indices"))?;
                 next = next
@@ -193,41 +217,65 @@ impl BakedMeshes {
             } else {
                 *source
             };
-            mesh_ids.push(id);
+            ids.push(id);
         }
-        scene.meshes.try_reserve_exact(next - scene.meshes.len())?;
-        Ok(mesh_ids)
-    }
-
-    pub(super) fn commit(self, scene: &mut Scene, ids: &[MeshId], ctx: &mut PassContext<'_>) {
-        let mut origins = if ctx.arena_remap().is_some()
-            && self
-                .variants
-                .iter()
-                .zip(ids)
-                .any(|((source, _), &id)| id != *source)
-        {
-            let mut list = Vec::with_capacity(scene.meshes.len() + ids.len());
+        let mut origins = if ctx.arena_remap().is_some() && next > scene.meshes.len() {
+            let mut list = reserved(next)?;
             list.extend((0..scene.meshes.len()).map(|index| Some(MeshId(index as u32))));
             Some(list)
         } else {
             None
         };
-        for ((source, mut mesh), &id) in self.variants.into_iter().zip(ids) {
+        let mut variants = reserved(ids.len())?;
+        for ((source, transform), &id) in self.variants.into_iter().zip(&ids) {
+            ctx.check_cancelled()?;
+            let mut mesh = scene[source].clone();
+            for primitive in &mut mesh.primitives {
+                ctx.check_cancelled()?;
+                transform.primitive(primitive, ctx)?;
+            }
+            if id != source
+                && let Some(list) = &mut origins
+            {
+                list.push(Some(source));
+            }
+            variants.push((source, mesh));
+        }
+        scene.meshes.try_reserve_exact(next - scene.meshes.len())?;
+        Ok(PreparedMeshes {
+            ids,
+            variants,
+            origins,
+        })
+    }
+}
+
+fn bake_limit(resource: &str) -> PostProcessError {
+    crate::PostProcessErrorKind::LimitExceeded(format!("mesh baking {resource} budget exceeded"))
+        .into()
+}
+
+pub(super) struct PreparedMeshes {
+    pub(super) ids: Vec<MeshId>,
+    variants: Vec<(MeshId, LogicalMesh)>,
+    origins: Option<Vec<Option<MeshId>>>,
+}
+
+impl PreparedMeshes {
+    pub(super) fn commit(self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Vec<MeshId> {
+        for ((source, mut mesh), &id) in self.variants.into_iter().zip(&self.ids) {
             if id == source {
                 scene[id] = mesh;
             } else {
                 scene[source].source_index = None;
                 mesh.source_index = None;
                 scene.meshes.push(mesh);
-                if let Some(list) = &mut origins {
-                    list.push(Some(source));
-                }
             }
         }
-        if let Some(origins) = origins {
+        if let Some(origins) = self.origins {
             ctx.record_arena_edit(ArenaEdit::MeshOrigins(origins));
         }
+        self.ids
     }
 }
 

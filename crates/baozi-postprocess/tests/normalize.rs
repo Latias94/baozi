@@ -630,3 +630,45 @@ fn geometry_bake_rolls_back_if_a_later_placement_fails() {
     assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));
     assert_eq!(scene, before);
 }
+
+#[test]
+fn shared_mesh_expansion_checks_all_bake_limits_before_commit() {
+    use baozi_postprocess::PostProcessBudget;
+    let mut original = Scene::new();
+    let mut primitive = points();
+    primitive.indices = Some(vec![0, 1, 0]);
+    let mesh = original.add_mesh(LogicalMesh::new(vec![primitive]));
+    for x in 1..=128 {
+        let mut node = Node::new();
+        node.transform = trs([x as f32, 0., 0.], [1.; 3]);
+        let root = original.add_root_node(node);
+        original.add_mesh_instance(root, mesh).unwrap();
+        original.add_mesh_instance(root, mesh).unwrap();
+    }
+    let normalize = NormalizeScene::unit_box().with_mode(NormalizeMode::BakeGeometry);
+    let passes: [&dyn PostProcessPass; 2] = [&PreTransformVertices, &normalize];
+    let exact = PostProcessBudget::default()
+        .with_max_vertices(256)
+        .with_max_indices(384);
+    for pass in passes {
+        let mut scene = original.clone();
+        for budget in [
+            exact.with_max_vertices(255),
+            exact.with_max_indices(383),
+            exact.with_max_memory_bytes(4096),
+        ] {
+            let error = pass
+                .run(&mut scene, &mut PassContext::new().with_budget(budget))
+                .unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                PostProcessErrorKind::LimitExceeded(_)
+            ));
+            assert_eq!(scene, original);
+        }
+        pass.run(&mut scene, &mut PassContext::new().with_budget(exact))
+            .unwrap();
+        assert_eq!(scene.meshes.len(), 128);
+        scene.validate().unwrap();
+    }
+}

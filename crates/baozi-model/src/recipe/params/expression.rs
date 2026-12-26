@@ -104,8 +104,6 @@ impl Numeric {
             "+" => a + b,
             "-" => a - b,
             "*" => a * b,
-            "/" if b == 0.0 => return Err(invalid("division by zero")),
-            "/" => a / b,
             "min" => a.min(b),
             "max" => a.max(b),
             _ => unreachable!(),
@@ -169,14 +167,14 @@ pub(super) fn evaluate_located(
     budget: &TemplateBudget,
     steps: &mut usize,
     unsigned_literals: bool,
-) -> Result<Numeric, (ModelError, usize)> {
+) -> Result<Numeric, (ModelError, usize, Option<&'static str>)> {
     charge(
         &mut 0,
         text.len(),
         budget.max_expr_bytes,
         "expression bytes",
     )
-    .map_err(|error| (error, 0))?;
+    .map_err(|error| (error, 0, None))?;
     let mut parser = Parser {
         remaining: text,
         token: "",
@@ -188,6 +186,7 @@ pub(super) fn evaluate_located(
         input_len: text.len(),
         token_offset: 0,
         error_offset: None,
+        error_code: None,
     };
     parser
         .advance()
@@ -198,7 +197,13 @@ pub(super) fn evaluate_located(
             }
             Ok(result.value)
         })
-        .map_err(|error| (error, parser.error_offset.unwrap_or(parser.token_offset)))
+        .map_err(|error| {
+            (
+                error,
+                parser.error_offset.unwrap_or(parser.token_offset),
+                parser.error_code,
+            )
+        })
 }
 
 struct Term {
@@ -223,6 +228,7 @@ struct Parser<'a, 'b> {
     input_len: usize,
     token_offset: usize,
     error_offset: Option<usize>,
+    error_code: Option<&'static str>,
 }
 
 impl Parser<'_, '_> {
@@ -327,10 +333,17 @@ impl Parser<'_, '_> {
         let height = lhs.height.max(rhs.height) + 1;
         self.depth(depth - 1 + height)?;
         self.step()?;
-        Ok(Term {
-            value: lhs.value.binary(op, rhs.value)?,
-            height,
-        })
+        let value = if op == "/" {
+            let (a, b) = (lhs.value.float()?, rhs.value.float()?);
+            if b == 0.0 {
+                self.error_code = Some("bzi.math_domain_error");
+                return Err(invalid("division by zero"));
+            }
+            Numeric::finite(a / b)?
+        } else {
+            lhs.value.binary(op, rhs.value)?
+        };
+        Ok(Term { value, height })
     }
 
     fn atom(&mut self, depth: usize) -> Result<Term, ModelError> {

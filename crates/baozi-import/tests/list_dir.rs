@@ -414,9 +414,20 @@ fn external_importer_lists_and_reads_zip_siblings_through_context() {
 #[test]
 fn primary_zip_listing_uses_the_imports_remaining_bytes() {
     let bytes = zip_listing_fixture();
-    importer(|ctx| {
+    let budget = SharedByteBudget::new(u64::MAX);
+    let archive = ZipAssetIo::with_budget(
+        AssetHandle::Bytes(bytes.as_slice().into()),
+        &ImportLimits::default(),
+        CancellationToken::new(),
+        budget.clone(),
+    )
+    .unwrap();
+    let indexed = bytes.len() as u64 + budget.used();
+    drop(archive);
+    importer(move |ctx| {
         let archive = ctx.open_primary_zip()?;
         let used = ctx.budget().used();
+        assert_eq!(used, indexed);
         assert!(matches!(
             archive.list_dir(&asset("bundle")),
             Err(IoError::LimitExceeded {
@@ -428,7 +439,7 @@ fn primary_zip_listing_uses_the_imports_remaining_bytes() {
         assert!(archive.list_dir(&asset("bundle/empty")).unwrap().is_empty());
         Ok(())
     })
-    .with_limits(ImportLimits::default().with_max_total_bytes(bytes.len() as u64))
+    .with_limits(ImportLimits::default().with_max_total_bytes(indexed))
     .with_format_id("list_test")
     .read_bytes("package.toy", &bytes)
     .unwrap();

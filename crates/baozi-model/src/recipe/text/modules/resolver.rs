@@ -163,14 +163,19 @@ impl SourceResolver for FsModuleResolver {
     }
 
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, crate::error::ModelError> {
-        self.read(
-            logical_ref,
-            crate::budget::ModelBudget::default().max_recipe_bytes,
-        )
-        .map(Some)
-        .map_err(|error| {
-            crate::error::ModelError::new(crate::error::ModelErrorKind::InvalidRecipe, error)
-        })
+        self.resolve_bounded(logical_ref, ModelBudget::default().max_recipe_bytes)
+    }
+
+    fn resolve_bounded(
+        &self,
+        logical_ref: &str,
+        max_bytes: usize,
+    ) -> Result<Option<String>, crate::error::ModelError> {
+        self.read(logical_ref, max_bytes)
+            .map(Some)
+            .map_err(|error| {
+                crate::error::ModelError::new(crate::error::ModelErrorKind::InvalidRecipe, error)
+            })
     }
 }
 
@@ -180,8 +185,12 @@ pub(in crate::recipe::text) struct LegacyResolver<'a>(
 
 impl ModuleResolver for LegacyResolver<'_> {
     fn load(&mut self, canonical_id: &str) -> Result<String, String> {
+        self.load_bounded(canonical_id, ModelBudget::default().max_recipe_bytes)
+    }
+
+    fn load_bounded(&mut self, canonical_id: &str, max_bytes: usize) -> Result<String, String> {
         self.0
-            .resolve(canonical_id)
+            .resolve_bounded(canonical_id, max_bytes)
             .map_err(|error| error.message)?
             .ok_or_else(|| "no file module provider was supplied".into())
     }

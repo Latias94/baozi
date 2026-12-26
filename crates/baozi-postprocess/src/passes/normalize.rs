@@ -389,7 +389,7 @@ fn bake_geometry(
         }
         for (placement, world) in placements().enumerate() {
             checkpoint(Some(ctx), placement)?;
-            let variant = edits.stage_mesh(scene, instance.mesh, world, ctx)?;
+            let variant = edits.stage_mesh(instance.mesh, world, ctx)?;
             if placement == 0 {
                 edits.instances.push(InstanceEdit::Original(Some(variant)));
             } else {
@@ -408,7 +408,7 @@ fn bake_geometry(
         {
             None
         } else {
-            Some(edits.stage_mesh(scene, mesh, fit, ctx)?)
+            Some(edits.stage_mesh(mesh, fit, ctx)?)
         };
         edits.add_instance(MeshInstance::new(mesh, root_id), variant)?;
     }
@@ -443,26 +443,23 @@ impl BakeEdits {
 
     fn stage_mesh(
         &mut self,
-        scene: &Scene,
         mesh: MeshId,
         world: Mat4,
         ctx: &PassContext<'_>,
     ) -> Result<usize, PostProcessError> {
-        self.meshes
-            .stage(mesh, &scene[mesh], world, true, ctx)?
-            .ok_or_else(|| {
-                PostProcessError::invalid("normalized mesh transform is not finite and affine")
-            })
+        self.meshes.stage(mesh, world, true, ctx)?.ok_or_else(|| {
+            PostProcessError::invalid("normalized mesh transform is not finite and affine")
+        })
     }
 
     fn commit(
-        mut self,
+        self,
         scene: &mut Scene,
         mut root: Node,
         root_id: NodeId,
         ctx: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        let mesh_ids = self.meshes.prepare_ids(scene, ctx)?;
+        let meshes = self.meshes.prepare(scene, ctx)?;
         let mut instances = reserved(self.instances.len())?;
         let mut retained_ids = reserved(scene.mesh_instances.len())?;
         let mut baked_root = Node::new();
@@ -521,13 +518,13 @@ impl BakeEdits {
             let mut instance = instance.expect("staged placement has an instance");
             if let Some(variant) = variant {
                 instance.node = baked_id;
-                instance.mesh = mesh_ids[variant];
+                instance.mesh = meshes.ids[variant];
                 instance.instance_transforms = None;
             }
             instances.push(instance);
         }
         scene.mesh_instances = instances;
-        self.meshes.commit(scene, &mesh_ids, ctx);
+        meshes.commit(scene, ctx);
         wrap_roots(scene, root, roots);
         if baked_id != root_id {
             scene.nodes.push(baked_root);

@@ -442,6 +442,14 @@ impl TextError {
         }
     }
 
+    pub(in crate::recipe) fn unknown_override(name: &str) -> Self {
+        Self::from(ModelError::new(
+            ModelErrorKind::InvalidRecipe,
+            format!("params.{name}: unknown parameter override"),
+        ))
+        .with_code("bzi.unknown_parameter")
+    }
+
     pub(super) fn invalid(span: TextSpan, message: impl Into<String>) -> Self {
         Self::at(
             ModelError::new(ModelErrorKind::InvalidRecipe, message),
@@ -453,7 +461,7 @@ impl TextError {
         Self::invalid(span, message).with_code(code)
     }
 
-    pub(super) fn with_code(mut self, code: &'static str) -> Self {
+    pub(in crate::recipe) fn with_code(mut self, code: &'static str) -> Self {
         self.details.get_or_insert_with(Default::default).code = Some(code);
         self
     }
@@ -505,7 +513,16 @@ impl fmt::Display for TextError {
             write!(formatter, "{}:{}: ", position.line, position.column)?;
         }
         self.error.fmt(formatter)?;
-        if !self.loop_iterations.is_empty() {
+        if !self.iteration_context().is_empty() {
+            formatter.write_str(" (loop iterations [")?;
+            for (index, (_, value)) in self.iteration_context().iter().enumerate() {
+                if index != 0 {
+                    formatter.write_str(", ")?;
+                }
+                write!(formatter, "{value}")?;
+            }
+            formatter.write_str("])")?;
+        } else if !self.loop_iterations.is_empty() {
             write!(formatter, " (loop iterations {:?})", self.loop_iterations)?;
         }
         if let Some(hint) = self.details.as_ref().and_then(|details| details.hint) {

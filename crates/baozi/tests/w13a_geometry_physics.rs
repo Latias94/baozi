@@ -15,9 +15,9 @@
     feature = "format-usd"
 ))]
 
-#[path = "../../baozi-model/tests/w13a_geometry_physics/fixtures.rs"]
+#[path = "support/w13a/fixtures.rs"]
 mod fixtures;
-#[path = "../../baozi-model/tests/w13a_geometry_physics/roundtrips.rs"]
+#[path = "support/w13a/roundtrips.rs"]
 mod roundtrips;
-#[path = "../../baozi-export-usd/tests/w13a_usd_physics_and_uv/uv.rs"]
+#[path = "support/w13a/uv.rs"]
 mod uv;

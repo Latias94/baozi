@@ -379,8 +379,6 @@ impl<'a> Diagnostics<'a> {
             ModelErrorKind::DeadlineExceeded => "bzi.deadline_exceeded",
             ModelErrorKind::UnsupportedSchemaVersion => "bzi.unsupported_schema_version",
             ModelErrorKind::DuplicateName => "bzi.duplicate_name",
-            _ if error.error.message.contains("reserved keyword") => "bzi.reserved_keyword",
-            _ if error.error.message.contains("division by zero") => "bzi.math_domain_error",
             _ => "bzi.invalid_recipe",
         });
         let (message, span, location) = if let Some(module) = &details.module {

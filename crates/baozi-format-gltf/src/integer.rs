@@ -2,10 +2,12 @@ use serde::{Deserialize, Deserializer, de};
 use serde_json::value::RawValue;
 
 const EXPECTED_INTEGER: &str = "expected a nonnegative glTF integer";
+#[cfg(feature = "vrm")]
 const EXPECTED_SIGNED_INTEGER: &str = "expected a glTF integer";
 const OUT_OF_RANGE: &str = "glTF integer out of range";
 
 pub(crate) struct Integer<T>(pub(crate) T);
+#[cfg(feature = "vrm")]
 pub(crate) struct SignedInteger<T>(pub(crate) T);
 
 impl<'de, T: TryFrom<u64>> Deserialize<'de> for Integer<T> {
@@ -18,6 +20,7 @@ impl<'de, T: TryFrom<u64>> Deserialize<'de> for Integer<T> {
     }
 }
 
+#[cfg(feature = "vrm")]
 impl<'de, T: TryFrom<i64>> Deserialize<'de> for SignedInteger<T> {
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
         let token = <&RawValue>::deserialize(input)?;
@@ -28,6 +31,7 @@ impl<'de, T: TryFrom<i64>> Deserialize<'de> for SignedInteger<T> {
     }
 }
 
+#[cfg(feature = "vrm")]
 pub(crate) fn optional_signed<'de, D: Deserializer<'de>, T: TryFrom<i64>>(
     input: D,
 ) -> Result<Option<T>, D::Error> {
@@ -93,6 +97,7 @@ fn parse(token: &str) -> Result<u64, &'static str> {
         .ok_or(OUT_OF_RANGE)
 }
 
+#[cfg(feature = "vrm")]
 fn parse_signed(token: &str) -> Result<i64, &'static str> {
     let negative = token.starts_with('-');
     let unsigned = token.strip_prefix('-').unwrap_or(token);

@@ -40,6 +40,22 @@ const TRIANGLE_DECODED_BYTES: u64 =
     (size_of::<Primitive>() + 3 * size_of::<[f64; 3]>() + size_of::<[u32; 3]>()) as u64;
 const TRIANGLE_REMAP_BYTES: u64 = (3 * size_of::<(u32, u32)>()) as u64;
 
+// The index lives for the entire import, while XML namespaces are scoped to parsing.
+fn index_bytes(bytes: &[u8]) -> u64 {
+    use baozi_import::{AssetHandle, CancellationToken, SharedByteBudget, ZipAssetIo};
+    let budget = SharedByteBudget::new(u64::MAX);
+    let _archive = ZipAssetIo::with_budget(
+        AssetHandle::Bytes(bytes.into()),
+        &ImportLimits::default(),
+        CancellationToken::new(),
+        budget.clone(),
+    )
+    .unwrap();
+    budget.used()
+}
+const MODEL_BINDINGS: u64 =
+    (CORE.len() + "materials".len() + MATERIAL.len() + "prod".len() + PRODUCTION.len()) as u64;
+
 fn importer(mode: ImportMode) -> Importer {
     let mut registry = FormatRegistry::new();
     registry.register(ThreeMfImporter).unwrap();
@@ -669,6 +685,8 @@ fn charges_parsed_and_projected_geometry_against_the_same_byte_limit() {
     let package_bytes =
         (bytes.len() + rels.len() + CONTENT_TYPES.len() + xml.len() + CONTENT_TYPES_RETAINED_BYTES)
             as u64;
+    let package_bytes = package_bytes + index_bytes(&bytes);
+    let parse_bytes = package_bytes + MODEL_BINDINGS;
     let peak =
         package_bytes + TRIANGLE_STAGING_BYTES + TRIANGLE_DECODED_BYTES + TRIANGLE_REMAP_BYTES;
     let read = |maximum| {
@@ -677,10 +695,10 @@ fn charges_parsed_and_projected_geometry_against_the_same_byte_limit() {
             .read_bytes("budget.3mf", &bytes)
     };
     assert_limit(
-        &read(package_bytes).unwrap_err(),
+        &read(parse_bytes).unwrap_err(),
         "3MF geometry staging bytes",
-        package_bytes + size_of::<[f64; 3]>() as u64,
-        package_bytes,
+        parse_bytes + size_of::<[f64; 3]>() as u64,
+        parse_bytes,
     );
     assert_limit(
         &read(peak - 1).unwrap_err(),
@@ -711,6 +729,7 @@ fn repeated_instances_cannot_amplify_large_authored_names_past_the_byte_limit() 
         + CONTENT_TYPES.len()
         + xml.len()
         + CONTENT_TYPES_RETAINED_BYTES) as u64;
+    let parsed_parts_total = parsed_parts_total + index_bytes(&bytes);
     let exact_total = parsed_parts_total
         + TRIANGLE_STAGING_BYTES
         + TRIANGLE_DECODED_BYTES
@@ -767,6 +786,7 @@ fn charges_unreferenced_material_entries_and_resource_strings() {
         + size_of::<String>()
         + 2 * size_of::<[f32; 4]>()
         + size_of::<[f32; 2]>()) as u64;
+    let exact_total = exact_total + index_bytes(&bytes) + MODEL_BINDINGS;
     let report = importer(ImportMode::Strict)
         .with_limits(ImportLimits::default().with_max_total_bytes(exact_total))
         .read_bytes("unused.3mf", &bytes)
@@ -916,6 +936,39 @@ fn counts_unreferenced_component_placements_across_parsed_parts() {
             actual: 5,
         }
     ));
+}
+
+#[test]
+fn normalized_metadata_charges_key_value_and_temporary_storage() {
+    let text = "a\r\nb\rc";
+    let xml = model(
+        "meter",
+        &format!("<metadata name='Title'>{text}</metadata>"),
+        "",
+        "",
+    );
+    let bytes = package(&xml, &[], true);
+    let rels = relationships(&[("/3D/3dmodel.model", MODEL_REL)]);
+    let peak = index_bytes(&bytes)
+        + MODEL_BINDINGS
+        + (bytes.len()
+            + rels.len()
+            + CONTENT_TYPES.len()
+            + CONTENT_TYPES_RETAINED_BYTES
+            + xml.len()
+            + "Title".len()
+            + text.len()
+            + "a\nb\nc".len()) as u64;
+    let read = |limit| {
+        importer(ImportMode::Strict)
+            .with_limits(ImportLimits::default().with_max_total_bytes(limit))
+            .read_bytes("metadata.3mf", &bytes)
+    };
+    assert_limit(&read(peak - 1).unwrap_err(), "total bytes", peak, peak - 1);
+    assert_eq!(
+        read(peak).unwrap().scene.metadata["Title"],
+        MetadataValue::String("a\nb\nc".into())
+    );
 }
 
 #[test]
@@ -1142,6 +1195,8 @@ fn bounds_package_content_type_mappings_and_string_bytes() {
         + "image/png".len()
         + MODEL_PATH.len()
         + 2 * MODEL_TYPE.len()) as u64;
+    let parsed_parts_total = exact_total + index_bytes(&bytes);
+    let exact_total = parsed_parts_total + MODEL_BINDINGS;
     let limits = ImportLimits::default()
         .with_max_files(3)
         .with_max_total_bytes(exact_total);
@@ -1153,12 +1208,35 @@ fn bounds_package_content_type_mappings_and_string_bytes() {
         .with_limits(limits.with_max_total_bytes(exact_total - 1))
         .read_bytes("content-types.3mf", &bytes)
         .unwrap_err();
-    assert_limit(&error, "ZIP total bytes", exact_total, exact_total - 1);
+    assert_limit(&error, "XML namespace bytes", exact_total, exact_total - 1);
+    let error = importer(ImportMode::Strict)
+        .with_limits(limits.with_max_total_bytes(parsed_parts_total - 1))
+        .read_bytes("content-types.3mf", &bytes)
+        .unwrap_err();
+    assert_limit(
+        &error,
+        "ZIP total bytes",
+        parsed_parts_total,
+        parsed_parts_total - 1,
+    );
     let error = importer(ImportMode::Strict)
         .with_limits(ImportLimits::default().with_max_files(limits.max_files))
         .read_bytes("content-types.3mf", &archive(&extra))
         .unwrap_err();
     assert_limit(&error, "OPC default content types", 4, 3);
+    let overrides = types.replace(
+        "</Types>",
+        r#"
+        <Override PartName="/_rels/.rels" ContentType="text/plain"/>
+        <Override PartName="/[Content_Types].xml" ContentType="text/plain"/>
+        <Override PartName="/extra" ContentType="text/plain"/>
+    </Types>"#,
+    );
+    let error = importer(ImportMode::Strict)
+        .with_limits(ImportLimits::default().with_max_files(3))
+        .read_bytes("content-types.3mf", &archive(&overrides))
+        .unwrap_err();
+    assert_limit(&error, "OPC override content types", 4, 3);
 }
 
 #[test]

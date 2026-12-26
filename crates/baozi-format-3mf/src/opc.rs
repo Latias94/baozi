@@ -129,6 +129,11 @@ impl Package {
                     )?
                     .is_some()
                 } else if xml.is(&start, TYPES_NS, "Override") {
+                    ImportLimits::check_count(
+                        "OPC override content types",
+                        types.overrides.len() + 1,
+                        xml.limits().max_files,
+                    )?;
                     let [part, mime] = attrs(&start, ["PartName", "ContentType"])?;
                     let part = required(&part, "PartName")?;
                     package_path_required(part)?;

@@ -51,24 +51,87 @@ impl RigidBodyDef {
 
 /// An affine coupling between two joint coordinates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "MimicFields")]
 pub struct JointMimicDef {
     /// The name of the leader joint.
     pub joint: String,
     /// Scale applied to the leader coordinate. Defaults to one.
-    #[serde(default = "default_one")]
     pub multiplier: f64,
     /// Follower coordinate at leader coordinate zero, in degrees or meters.
-    #[serde(
-        default,
-        skip_serializing_if = "is_default",
-        alias = "offset_deg",
-        alias = "offset_m"
-    )]
+    #[serde(skip_serializing_if = "is_default")]
     pub offset: f64,
+    #[serde(skip)]
+    unit: OffsetUnit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OffsetUnit {
+    Implicit,
+    Degrees,
+    Meters,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MimicFields {
+    joint: String,
+    #[serde(default = "default_one")]
+    multiplier: f64,
+    #[serde(default, deserialize_with = "present_offset")]
+    offset: Option<f64>,
+    #[serde(default, deserialize_with = "present_offset")]
+    offset_deg: Option<f64>,
+    #[serde(default, deserialize_with = "present_offset")]
+    offset_m: Option<f64>,
+}
+
+// A missing offset defaults to zero, but an explicit null is not a number.
+fn present_offset<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
+    f64::deserialize(input).map(Some)
+}
+
+impl TryFrom<MimicFields> for JointMimicDef {
+    type Error = &'static str;
+
+    fn try_from(fields: MimicFields) -> Result<Self, Self::Error> {
+        let (offset, unit) = match (fields.offset, fields.offset_deg, fields.offset_m) {
+            (value, None, None) => (value.unwrap_or_default(), OffsetUnit::Implicit),
+            (None, Some(value), None) => (value, OffsetUnit::Degrees),
+            (None, None, Some(value)) => (value, OffsetUnit::Meters),
+            _ => return Err("joint mimic accepts only one of offset, offset_deg and offset_m"),
+        };
+        Ok(Self {
+            joint: fields.joint,
+            multiplier: fields.multiplier,
+            offset,
+            unit,
+        })
+    }
 }
 
 impl JointMimicDef {
+    /// Couples to a leader with unit scale and zero offset in the follower's units.
+    pub fn new(joint: impl Into<String>) -> Self {
+        Self {
+            joint: joint.into(),
+            multiplier: 1.0,
+            offset: 0.0,
+            unit: OffsetUnit::Implicit,
+        }
+    }
+
+    fn validate_unit(&self, kind: KinematicJointKind) -> Result<(), ModelError> {
+        match (kind, self.unit) {
+            (KinematicJointKind::Prismatic, OffsetUnit::Degrees) => {
+                Err(invalid("prismatic joint mimic cannot use offset_deg"))
+            }
+            (KinematicJointKind::Revolute | KinematicJointKind::Continuous, OffsetUnit::Meters) => {
+                Err(invalid("angular joint mimic cannot use offset_m"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn lower(&self, kind: KinematicJointKind) -> Result<JointMimic, ModelError> {
         let offset = match kind {
             KinematicJointKind::Revolute | KinematicJointKind::Continuous => {
@@ -169,7 +232,10 @@ pub struct JointAuthoringDef {
 }
 
 impl JointAuthoringDef {
-    pub(super) fn validate_actuator(&self) -> Result<(), ModelError> {
+    pub(super) fn validate_settings(&self) -> Result<(), ModelError> {
+        if let Some(mimic) = &self.mimic {
+            mimic.validate_unit(self.kind)?;
+        }
         let Some(actuator) = &self.actuator else {
             return Ok(());
         };
@@ -199,7 +265,7 @@ impl JointAuthoringDef {
     }
 
     pub(crate) fn lower(&self) -> Result<KinematicJoint, ModelError> {
-        self.validate_actuator()?;
+        self.validate_settings()?;
         let axis = normalize(self.axis)
             .or_else(|| (self.kind == KinematicJointKind::Fixed).then_some(self.axis))
             .ok_or_else(|| invalid("joint axis must be a finite, nonzero direction"))?;
@@ -251,6 +317,10 @@ impl JointAuthoringDef {
             normalize_numbers([&mut mimic.multiplier, &mut mimic.offset])?;
         }
         self.lower()?;
+        // Canonical JSON uses the joint's implicit unit after validation.
+        if let Some(mimic) = &mut self.mimic {
+            mimic.unit = OffsetUnit::Implicit;
+        }
         if let Some(actuator) = &mut self.actuator {
             actuator.normalize()?;
         }
