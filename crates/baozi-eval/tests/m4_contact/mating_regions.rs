@@ -1,5 +1,5 @@
 use super::mating::{horizontal_pair, mating_config, mating_patch};
-use crate::{
+use super::{
     assert_close, assert_finding, cuboid, has_finding, instanced_pair, only_pair, triangle,
 };
 use baozi_eval::{

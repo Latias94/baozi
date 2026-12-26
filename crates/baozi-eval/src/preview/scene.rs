@@ -163,9 +163,8 @@ impl<'a> SceneInput<'a> {
         let mut visible = 0;
         let mut hidden = 0;
         let sources = self.visual_sources();
-        for placements in sources.selected() {
-            let placements = placements?;
-            let is_visible = sources.is_visible(placements)?;
+        for item in sources.with_visibility(true) {
+            let (placements, is_visible) = item?;
             if placements.instance.is_some() {
                 visible += usize::from(is_visible);
                 hidden += usize::from(!is_visible);

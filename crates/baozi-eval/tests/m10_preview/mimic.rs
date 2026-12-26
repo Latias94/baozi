@@ -5,7 +5,7 @@ use baozi_core::{
 use baozi_eval::preview::{PreviewView, render_pose_preview, render_scene_preview};
 use baozi_eval::{ClipSelector, PoseRequest, SceneEvaluator, ScenePose, evaluate_pose_request};
 
-use crate::{bare, part, quad, translation};
+use super::{bare, part, quad, translation};
 
 #[test]
 fn a_sampled_animation_drives_prismatic_and_rotational_preview_followers() {

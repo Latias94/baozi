@@ -34,7 +34,7 @@ use baozi::session::{BaoziSessionHost, DeliverySpec, DeliveryTarget, SessionCont
 use baozi::{AssetPath, ImportMode, ImportReport, Importer, MemoryAssetIo, Scene, Severity};
 use serde_json::{Value, json};
 
-#[path = "../../baozi-model/tests/w15b_kernel_and_skeleton/fixtures.rs"]
+#[path = "support/w15b_fixtures.rs"]
 mod fixtures;
 
 fn scene(value: Value) -> Scene {

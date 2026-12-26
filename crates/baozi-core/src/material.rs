@@ -632,7 +632,7 @@ impl Default for ToonFactors {
             gi_equalization: 0.9,
             matcap_color: [1.0; 3],
             rim_color: [0.0; 3],
-            rim_fresnel_power: 1.0,
+            rim_fresnel_power: 5.0,
             rim_lift: 0.0,
             rim_lighting_mix: 1.0,
             outline_width_mode: ToonOutlineWidthMode::None,

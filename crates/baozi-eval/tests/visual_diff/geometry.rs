@@ -9,7 +9,7 @@ use baozi_eval::preview::{
     VisualDiffVerdict, VisualFraming, capture_scene_comparison,
 };
 
-use crate::{capture, compare, config, quad, unplaced};
+use super::{capture, compare, config, quad, unplaced};
 
 const POINTS: [[f64; 3]; 4] = [[0.0; 3], [3.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]];
 const FACES: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];

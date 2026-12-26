@@ -9,8 +9,8 @@ use baozi::eval::{
 use baozi::postprocess::PostProcessProgress;
 use baozi::scene::{AnimationClipId, Axis, FrontFaceWinding, Handedness, UvOrigin};
 use baozi::{
-    Aabb, CancellationToken as CoreToken, EvalError, ImportError, ImportLimits, PassContext,
-    Pipeline, PostProcessError, Scene as CoreScene, SceneSpace as CoreSceneSpace,
+    CancellationToken as CoreToken, EvalError, ImportError, ImportLimits, PassContext, Pipeline,
+    PostProcessError, Scene as CoreScene, SceneSpace as CoreSceneSpace,
 };
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
@@ -25,7 +25,7 @@ use crate::preview::{self, PreviewOptions};
 use crate::report::{
     Diagnostic, ExportBytesResult, ExportReport, MeshQualityReport, diagnostic_list, diagnostics,
 };
-use crate::{error, options, repr_option};
+use crate::{error, extract, options, repr_option};
 
 /// An owned snapshot of a validated scene. Scene edits return a new snapshot.
 #[pyclass(frozen, module = "baozi3d._baozi3d")]
@@ -187,14 +187,36 @@ impl Scene {
     fn evaluate_joint_pose(
         &self,
         py: Python<'_>,
-        joint_values: BTreeMap<String, f64>,
+        joint_values: &Bound<'_, PyAny>,
         cancellation: Option<&Bound<'_, CancellationToken>>,
     ) -> PyResult<Vec<[[f32; 4]; 4]>> {
         let cancellation = cancellation.map(|token| &token.get().0);
+        if cancellation.is_some_and(CoreToken::is_cancelled) {
+            return Err(error::eval(py, EvalError::Cancelled));
+        }
+        const MAX_JOINT_POSE_BYTES: usize = 4 * 1024 * 1024;
+        let mut values = Vec::new();
+        let bytes = MAX_JOINT_POSE_BYTES
+            .min(usize::try_from(self.limits.max_total_bytes).unwrap_or(usize::MAX));
+        for pair in extract::mapping(
+            joint_values,
+            self.limits.max_nodes,
+            bytes,
+            || error::eval(py, EvalError::LimitExceeded("joint values")),
+        )? {
+            if cancellation.is_some_and(CoreToken::is_cancelled) {
+                return Err(error::eval(py, EvalError::Cancelled));
+            }
+            let (name, value) = pair?;
+            values
+                .try_reserve(1)
+                .map_err(|err| error::eval(py, err.into()))?;
+            values.push((name, value.extract::<f64>()?));
+        }
         py.detach(|| {
-            let borrowed = joint_values
+            let borrowed = values
                 .iter()
-                .map(|(name, &value)| (name.as_str(), value))
+                .map(|(name, value)| (name.as_str(), *value))
                 .collect();
             let worlds = evaluate_joint_pose(&self.inner, &borrowed, cancellation)?.into_worlds();
             Ok(worlds.into_iter().map(|world| world.columns).collect())
@@ -210,32 +232,49 @@ impl Scene {
 
     #[getter]
     fn meshes(&self, py: Python<'_>) -> PyResult<Vec<Py<Mesh>>> {
-        let meshes = self.meshes.get_or_try_init(py, || -> PyResult<_> {
-            (0..self.inner.meshes.len())
-                .map(|index| Py::new(py, Mesh::new(Arc::clone(&self.inner), index)))
-                .collect()
-        })?;
-        Ok(meshes.iter().map(|mesh| mesh.clone_ref(py)).collect())
+        let meshes = match self.meshes.get(py) {
+            Some(meshes) => meshes,
+            None => {
+                // Build outside PyOnceLock so signal handlers cannot re-enter initialization.
+                let mut built = Vec::with_capacity(self.inner.meshes.len());
+                for index in 0..self.inner.meshes.len() {
+                    extract::checkpoint(py, index)?;
+                    built.push(Py::new(py, Mesh::new(Arc::clone(&self.inner), index))?);
+                }
+                self.meshes.get_or_init(py, || built)
+            }
+        };
+        meshes
+            .iter()
+            .enumerate()
+            .map(|(index, mesh)| {
+                extract::checkpoint(py, index)?;
+                Ok(mesh.clone_ref(py))
+            })
+            .collect()
     }
 
     #[getter]
-    fn nodes(&self) -> Vec<Node> {
-        let effective_visibility = self.inner.compute_effective_visibility();
+    fn nodes(&self, py: Python<'_>) -> PyResult<Vec<Node>> {
+        let effective_visibility = py.detach(|| self.inner.compute_effective_visibility());
         self.inner
             .nodes_iter()
-            .map(|(id, node)| Node {
-                id: id.0,
-                name: node.name.clone(),
-                visible: node.visible,
-                effective_visible: effective_visibility[id.index()],
-                parent: node.parent.map(|id| id.0),
-                children: node.children.iter().map(|id| id.0).collect(),
-                meshes: node
-                    .mesh_instances
-                    .iter()
-                    .map(|&id| self.inner[id].mesh.0)
-                    .collect(),
-                local_transform: node.transform.to_matrix().columns,
+            .map(|(id, node)| {
+                extract::checkpoint(py, id.index())?;
+                Ok(Node {
+                    id: id.0,
+                    name: node.name.clone(),
+                    visible: node.visible,
+                    effective_visible: effective_visibility[id.index()],
+                    parent: node.parent.map(|id| id.0),
+                    children: node.children.iter().map(|id| id.0).collect(),
+                    meshes: node
+                        .mesh_instances
+                        .iter()
+                        .map(|&id| self.inner[id].mesh.0)
+                        .collect(),
+                    local_transform: node.transform.to_matrix().columns,
+                })
             })
             .collect()
     }
@@ -246,39 +285,45 @@ impl Scene {
     }
 
     #[getter]
-    fn materials(&self) -> Vec<Material> {
+    fn materials(&self, py: Python<'_>) -> PyResult<Vec<Material>> {
         self.inner
             .materials_iter()
-            .map(|(id, material)| Material {
-                id: id.0,
-                name: material.name.clone(),
-                shading_model: format!("{:?}", material.shading_model),
-                double_sided: material.double_sided,
-                base_color: material.pbr_metallic_roughness.as_ref().map(|factors| {
-                    let [r, g, b, a] = factors.base_color;
-                    (r, g, b, a)
-                }),
-                metallic: material
-                    .pbr_metallic_roughness
-                    .as_ref()
-                    .map(|factors| factors.metallic),
-                roughness: material
-                    .pbr_metallic_roughness
-                    .as_ref()
-                    .map(|factors| factors.roughness),
+            .map(|(id, material)| {
+                extract::checkpoint(py, id.index())?;
+                Ok(Material {
+                    id: id.0,
+                    name: material.name.clone(),
+                    shading_model: format!("{:?}", material.shading_model),
+                    double_sided: material.double_sided,
+                    base_color: material.pbr_metallic_roughness.as_ref().map(|factors| {
+                        let [r, g, b, a] = factors.base_color;
+                        (r, g, b, a)
+                    }),
+                    metallic: material
+                        .pbr_metallic_roughness
+                        .as_ref()
+                        .map(|factors| factors.metallic),
+                    roughness: material
+                        .pbr_metallic_roughness
+                        .as_ref()
+                        .map(|factors| factors.roughness),
+                })
             })
             .collect()
     }
 
     #[getter]
-    fn animations(&self) -> Vec<Animation> {
+    fn animations(&self, py: Python<'_>) -> PyResult<Vec<Animation>> {
         self.inner
             .animations_iter()
-            .map(|(id, clip)| Animation {
-                id: id.0,
-                name: clip.name.clone(),
-                duration_seconds: clip.duration,
-                channel_count: clip.channels.len(),
+            .map(|(id, clip)| {
+                extract::checkpoint(py, id.index())?;
+                Ok(Animation {
+                    id: id.0,
+                    name: clip.name.clone(),
+                    duration_seconds: clip.duration,
+                    channel_count: clip.channels.len(),
+                })
             })
             .collect()
     }
@@ -582,97 +627,8 @@ fn axis_name(axis: Axis) -> &'static str {
     }
 }
 
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Bounds {
-    min: (f32, f32, f32),
-    max: (f32, f32, f32),
-}
-
-impl From<Aabb> for Bounds {
-    fn from(bounds: Aabb) -> Self {
-        let [x0, y0, z0] = bounds.min.to_array();
-        let [x1, y1, z1] = bounds.max.to_array();
-        Self {
-            min: (x0, y0, z0),
-            max: (x1, y1, z1),
-        }
-    }
-}
-
-#[pymethods]
-impl Bounds {
-    fn __repr__(&self) -> String {
-        format!("Bounds(min={:?}, max={:?})", self.min, self.max)
-    }
-}
-
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Node {
-    id: u32,
-    name: Option<String>,
-    visible: bool,
-    effective_visible: bool,
-    parent: Option<u32>,
-    children: Vec<u32>,
-    meshes: Vec<u32>,
-    local_transform: [[f32; 4]; 4],
-}
-
-#[pymethods]
-impl Node {
-    fn __repr__(&self) -> String {
-        format!(
-            "Node(id={}, name={}, parent={})",
-            self.id,
-            repr_option(self.name.as_deref()),
-            repr_option(self.parent),
-        )
-    }
-}
-
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Material {
-    id: u32,
-    name: Option<String>,
-    shading_model: String,
-    base_color: Option<(f32, f32, f32, f32)>,
-    metallic: Option<f32>,
-    roughness: Option<f32>,
-    double_sided: bool,
-}
-
-#[pymethods]
-impl Material {
-    fn __repr__(&self) -> String {
-        format!(
-            "Material(id={}, name={}, shading_model={:?})",
-            self.id,
-            repr_option(self.name.as_deref()),
-            self.shading_model,
-        )
-    }
-}
-
-#[pyclass(frozen, module = "baozi3d._baozi3d", get_all)]
-pub(crate) struct Animation {
-    id: u32,
-    name: Option<String>,
-    duration_seconds: f64,
-    channel_count: usize,
-}
-
-#[pymethods]
-impl Animation {
-    fn __repr__(&self) -> String {
-        format!(
-            "Animation(id={}, name={}, duration_seconds={:?}, channels={})",
-            self.id,
-            repr_option(self.name.as_deref()),
-            self.duration_seconds,
-            self.channel_count,
-        )
-    }
-}
+mod types;
+pub(crate) use types::{Animation, Bounds, Material, Node};
 
 enum ProcessingFailure {
     Pass(PostProcessError),

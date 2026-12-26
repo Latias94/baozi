@@ -153,8 +153,13 @@ pub struct ProvenanceTable {
 impl ProvenanceTable {
     /// Combines disjoint source namespaces, rejecting ambiguous original IDs.
     pub fn merge(&self, other: &Self) -> Result<Self, ModelError> {
+        self.merge_remapped(other, |id| id)
+    }
+
+    fn merge_remapped(&self, other: &Self, remap: impl Fn(u32) -> u32) -> Result<Self, ModelError> {
         let mut runs = self.runs.clone();
-        for (&id, record) in &other.runs {
+        for (&original, record) in &other.runs {
+            let id = remap(original);
             match runs.entry(id) {
                 Entry::Vacant(entry) => {
                     entry.insert(record.clone());

@@ -4,6 +4,12 @@ use super::*;
 // representative payloads below. In particular, `if` succeeds only when its
 // property constraints and required fields match, activating its `then` schema.
 fn matches_schema(schema: &Value, value: &Value) -> bool {
+    if schema
+        .get("not")
+        .is_some_and(|excluded| matches_schema(excluded, value))
+    {
+        return false;
+    }
     if let Some(kind) = schema["type"].as_str() {
         let correct = match kind {
             "object" => value.is_object(),
@@ -233,4 +239,19 @@ fn inline_images_share_one_raw_byte_budget() {
     images.push(&png[..8]);
     assert_eq!(images.content.len(), 2);
     assert_eq!(images.omitted, 2);
+}
+
+#[test]
+fn compact_describe_excludes_simultaneous_aliases() {
+    let catalog = tool_list();
+    let tool = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "query")
+        .unwrap();
+    assert!(!matches_schema(
+        &tool["inputSchema"],
+        &json!({"action":"describe","op":"box","topic":"box"})
+    ));
 }

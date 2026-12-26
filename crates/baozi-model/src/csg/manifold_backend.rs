@@ -537,17 +537,11 @@ impl ManifoldSolid {
         for reference in &mut implementation.mesh_relation.tri_ref {
             reference.original_id = alias(reference.original_id);
         }
-        let right_provenance = ProvenanceTable {
-            runs: right
-                .provenance
-                .runs
-                .iter()
-                .map(|(&id, record)| (aliases.get(&id).copied().unwrap_or(id), record.clone()))
-                .collect(),
-        };
         Ok((
             Cow::Owned(Manifold::from_impl(implementation)),
-            self.provenance.merge(&right_provenance)?,
+            self.provenance.merge_remapped(&right.provenance, |id| {
+                aliases.get(&id).copied().unwrap_or(id)
+            })?,
             corner_normals,
         ))
     }

@@ -1,6 +1,6 @@
 //! Pin directory grants to their startup identities for the lifetime of the server.
 
-use std::fs::{self, Metadata};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use baozi::session::{SessionError, SessionErrorKind, SessionRequest};
@@ -9,7 +9,9 @@ use crate::session_support::checked_directory;
 
 #[cfg(unix)]
 type Identity = (u64, u64);
-#[cfg(not(unix))]
+#[cfg(windows)]
+type Identity = same_file::Handle;
+#[cfg(not(any(unix, windows)))]
 type Identity = std::time::SystemTime;
 
 struct PinnedRoot {
@@ -79,10 +81,31 @@ fn directory_identity(path: &Path) -> Result<Identity, SessionError> {
     if !metadata.is_dir() {
         return Err(excluded(path, "authorized root must be a directory"));
     }
-    metadata_identity(&metadata).map_err(|error| excluded(path, error))
+    #[cfg(windows)]
+    let identity = open_directory(path);
+    #[cfg(not(windows))]
+    let identity = metadata_identity(&metadata);
+    identity.map_err(|error| excluded(path, error))
 }
 
-fn metadata_identity(metadata: &Metadata) -> std::io::Result<Identity> {
+#[cfg(windows)]
+fn open_directory(path: &Path) -> std::io::Result<Identity> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let directory = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let opened = directory.metadata()?;
+    if !opened.is_dir() || crate::session_support::is_reparse_redirect(&opened) {
+        return Err(std::io::Error::other("directory changed while opening"));
+    }
+    same_file::Handle::from_file(directory)
+}
+
+#[cfg(not(windows))]
+fn metadata_identity(metadata: &fs::Metadata) -> std::io::Result<Identity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -179,4 +202,18 @@ impl AuthorizedRoots {
         }
         Ok(())
     }
+}
+
+#[test]
+fn pinned_grant_rejects_a_replacement_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap().join("grant");
+    fs::create_dir(&path).unwrap();
+    let grant = PinnedRoot::new(&path).unwrap();
+    fs::rename(&path, path.with_file_name("old")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        grant.recheck().unwrap_err().kind,
+        SessionErrorKind::PathExcluded
+    );
 }

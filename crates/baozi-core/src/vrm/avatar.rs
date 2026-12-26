@@ -468,6 +468,29 @@ impl VrmAvatar {
     }
 }
 
+impl VrmMeta {
+    /// Canonical VRM 1.0 Public License URL (`https://vrm.dev/licenses/1.0/`).
+    pub const LICENSE_URL_V1: &'static str = "https://vrm.dev/licenses/1.0/";
+
+    /// Valid VRM 1.0 values for [`Self::avatar_permission`].
+    pub const AVATAR_PERMISSIONS_V1: &'static [&'static str] =
+        &["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"];
+
+    /// Valid VRM 1.0 values for [`Self::commercial_usage`].
+    pub const COMMERCIAL_USAGES_V1: &'static [&'static str] =
+        &["personalNonProfit", "personalProfit", "corporation"];
+
+    /// Valid VRM 1.0 values for [`Self::credit_notation`].
+    pub const CREDIT_NOTATIONS_V1: &'static [&'static str] = &["required", "unnecessary"];
+
+    /// Valid VRM 1.0 values for [`Self::modification`].
+    pub const MODIFICATIONS_V1: &'static [&'static str] = &[
+        "prohibited",
+        "allowModification",
+        "allowModificationRedistribution",
+    ];
+}
+
 impl VrmHumanoid {
     /// All 55 standard humanoid bone names defined by the VRM 1.0 schema.
     pub const STANDARD_V1_BONES: &'static [&'static str] = &[
@@ -595,6 +618,50 @@ impl VrmLookAtRange {
             input_max_value,
             output_scale,
             metadata: MetadataMap::new(),
+        }
+    }
+}
+
+impl VrmExpressions {
+    /// All 18 standard preset expression names defined by the VRM 1.0 schema.
+    pub const STANDARD_V1_PRESETS: &'static [&'static str] = &[
+        "happy",
+        "angry",
+        "sad",
+        "relaxed",
+        "surprised",
+        "aa",
+        "ih",
+        "ou",
+        "ee",
+        "oh",
+        "blink",
+        "blinkLeft",
+        "blinkRight",
+        "lookUp",
+        "lookDown",
+        "lookLeft",
+        "lookRight",
+        "neutral",
+    ];
+
+    /// Returns a non-colliding custom expression name (`{name}_custom`, `{name}_custom_1`, …)
+    /// that avoids both [`Self::STANDARD_V1_PRESETS`] and any name accepted by `is_taken`.
+    pub fn disambiguate_v1_custom_name(
+        name: &str,
+        mut is_taken: impl FnMut(&str) -> bool,
+    ) -> String {
+        let mut suffix = 0usize;
+        loop {
+            let candidate = if suffix == 0 {
+                format!("{name}_custom")
+            } else {
+                format!("{name}_custom_{suffix}")
+            };
+            if !is_taken(&candidate) && !Self::STANDARD_V1_PRESETS.contains(&candidate.as_str()) {
+                return candidate;
+            }
+            suffix += 1;
         }
     }
 }

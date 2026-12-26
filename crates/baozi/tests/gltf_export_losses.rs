@@ -181,21 +181,36 @@ fn gltf_reports_entity_extensions_and_preserves_same_named_extras() {
 #[test]
 fn lenient_vrm_omits_null_fields_and_reports_nested_extensions() {
     let expression_extras = json!({"items": [{"extensions": {"VENDOR_data": null}}, null]});
+    let mut hips_children = vec![2usize];
+    let mut nodes = vec![
+        json!({}),
+        json!({"name": "Hips", "children": []}),
+        json!({"name": "Head", "extensions": {"VRMC_node_constraint": {
+            "specVersion": "1.0",
+            "constraint": {
+                "roll": null,
+                "rotation": {"source": 1, "weight": null, "extensions": {"VENDOR_constraint": {}}}
+            }
+        }}}),
+    ];
+    let mut human_bones = serde_json::Map::from_iter([
+        ("hips".into(), json!({"node": 1})),
+        ("head".into(), json!({"node": 2})),
+    ]);
+    for &bone in baozi::scene::vrm::VrmHumanoid::REQUIRED_V1_BONES {
+        if !human_bones.contains_key(bone) {
+            let index = nodes.len();
+            hips_children.push(index);
+            nodes.push(json!({"name": bone}));
+            human_bones.insert(bone.into(), json!({"node": index}));
+        }
+    }
+    nodes[1]["children"] = json!(hips_children);
     let source = json!({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [1]}],
-        "nodes": [
-            {},
-            {"name": "Hips", "children": [2]},
-            {"name": "Head", "extensions": {"VRMC_node_constraint": {
-                "specVersion": "1.0",
-                "constraint": {
-                    "roll": null,
-                    "rotation": {"source": 1, "weight": null, "extensions": {"VENDOR_constraint": {}}}
-                }
-            }}}
-        ],
+        "nodes": nodes,
         "extensionsUsed": ["VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"],
         "extensions": {
             "VRMC_vrm": {
@@ -204,7 +219,7 @@ fn lenient_vrm_omits_null_fields_and_reports_nested_extensions() {
                     "name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/",
                     "thumbnailImage": null
                 },
-                "humanoid": {"humanBones": {"hips": {"node": 1}, "head": {"node": 2}}},
+                "humanoid": {"humanBones": Value::Object(human_bones)},
                 "expressions": {"custom": {
                     "extensions": {"isBinary": true, "extensions": {"KHR_materials_unlit": {}}},
                     "extras": {"overrideBlink": "block", "extras": expression_extras, "extensions": {"VENDOR_expression": {}}}

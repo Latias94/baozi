@@ -39,4 +39,7 @@ clap_mangen = "0.3"
 ctrlc = "3.5.4"
 serde.workspace = true
 serde_json.workspace = true
-tempfile = "3"
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+same-file.workspace = true

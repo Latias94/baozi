@@ -7,6 +7,7 @@ mod batch_materials;
 mod bone_weights;
 mod bounds;
 mod cache_opt;
+mod clone_bytes;
 mod convert_materials;
 #[cfg(feature = "fingerprint")]
 mod fingerprint;
@@ -15,6 +16,7 @@ mod float_scale;
 mod join_vertices;
 mod lightmap_uv;
 mod lod;
+mod metadata_hash;
 mod narrow_positions;
 mod normal_flip;
 mod normalize;

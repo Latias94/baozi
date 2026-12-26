@@ -2,6 +2,7 @@ use std::{
     fs,
     io::{self, BufWriter, Read, Write},
     path::Path,
+    sync::{Arc, Mutex, PoisonError, TryLockError, Weak},
 };
 
 use baozi_core::Scene;
@@ -20,7 +21,7 @@ impl Exporter {
     /// The primary is staged on the first nonempty write or after successful empty encoding.
     /// Existing sidecars are reused when their contents are identical. Set [`SidecarPolicy::Overwrite`]
     /// to replace conflicting regular sidecar files by atomic rename.
-    /// File publication and rollback are serialized within the process. Coordinate separate
+    /// Publication and rollback are serialized per canonical directory within the process. Coordinate separate
     /// processes writing to the same directory. On failure, the exporter attempts to restore
     /// replaced sidecars and remove newly created sidecars. A failed restore leaves the original
     /// in a `.baozi-sidecar-*` directory alongside the output.
@@ -211,6 +212,40 @@ impl Drop for SidecarBackup {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum DirLockKey {
+    #[cfg(unix)]
+    Unix(u64, u64),
+    #[cfg(not(unix))]
+    Path(std::path::PathBuf),
+}
+
+fn dir_lock_key(directory: &Path) -> io::Result<DirLockKey> {
+    let path = fs::canonicalize(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&path)?;
+        Ok(DirLockKey::Unix(meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    Ok(DirLockKey::Path(path))
+}
+
+fn publication_lock(directory: &Path) -> Result<Arc<Mutex<()>>, ExportError> {
+    use std::collections::BTreeMap;
+    static LOCKS: Mutex<BTreeMap<DirLockKey, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let key = dir_lock_key(directory)?;
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
+}
+
 fn publish_files(
     directory: &Path,
     sidecars: &[(String, crate::context::SidecarBytes)],
@@ -222,11 +257,18 @@ fn publish_files(
     ) -> Result<Option<SidecarChange>, ExportError>,
     publish_primary: impl FnOnce() -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
-    use std::sync::{Mutex, PoisonError};
-
-    static PUBLICATION: Mutex<()> = Mutex::new(());
-    // A competing export must wait until these sidecars are safe to reuse.
-    let _publication = PUBLICATION.lock().unwrap_or_else(PoisonError::into_inner);
+    // Never hold the registry mutex while waiting for a competing publisher.
+    let lock = publication_lock(directory)?;
+    let _publication = loop {
+        check_cancelled(cancellation)?;
+        match lock.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(err)) => break err.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(2))
+            }
+        }
+    };
     let mut changes = Vec::with_capacity(sidecars.len());
     let commit = (|| {
         for (name, bytes) in sidecars {
@@ -504,4 +546,39 @@ mod staged_primary_tests {
         );
         assert_eq!(folder.path().read_dir().unwrap().count(), 0);
     }
+}
+
+#[test]
+fn publication_wait_is_local_to_the_directory_and_cancellable() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let lock = publication_lock(a.path()).unwrap();
+    let _held = lock.lock().unwrap();
+    assert!(Arc::ptr_eq(
+        &lock,
+        &publication_lock(&a.path().join(".")).unwrap()
+    ));
+    let token = CancellationToken::new();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            publish_files(
+                a.path(),
+                &[],
+                &token,
+                |_, _, _| unreachable!(),
+                || panic!("cancelled"),
+            )
+        });
+        let start = std::time::Instant::now();
+        while Arc::strong_count(&lock) < 2 {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::yield_now();
+        }
+        publish_files(b.path(), &[], &token, |_, _, _| unreachable!(), || Ok(())).unwrap();
+        token.cancel();
+        assert!(matches!(
+            waiting.join().unwrap().unwrap_err().kind(),
+            ExportErrorKind::Cancelled
+        ));
+    });
 }

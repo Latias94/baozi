@@ -93,6 +93,16 @@ bitflags = "2"
 earcut = "0.4"
 mikktspace = { package = "bevy_mikktspace", version = "1" }
 glam = "0.34"
+tempfile = "3"
+sha2 = { version = "0.11", default-features = false }
+half = { version = "2", default-features = false }
+png = { version = "0.18", default-features = false }
+image = { version = "0.25.10", default-features = false }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", default-features = false }
+gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"] }
+same-file = "1"
 
 [profile.release]
 lto = "thin"

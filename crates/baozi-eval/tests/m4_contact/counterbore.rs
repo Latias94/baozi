@@ -3,7 +3,7 @@ use std::f64::consts::{FRAC_PI_4, TAU};
 use baozi_core::{Node, Primitive, Scene, TopologyKind};
 use baozi_eval::ContactClassification::Intersecting;
 
-use crate::{attach, contact_audit_config, has_finding, translated_node};
+use super::{attach, contact_audit_config, has_finding, translated_node};
 
 const BOLTS: usize = 6;
 const SIDES: usize = 64;

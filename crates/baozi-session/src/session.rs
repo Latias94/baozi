@@ -149,6 +149,23 @@ impl Session {
         crate::artifact::chunk_raw(&maint, &artifacts[0], offset, limit)
     }
 
+    /// Verifies reachability and SHA-256 once, retaining up to the session artifact
+    /// byte budget in memory for subsequent chunk reads.
+    pub fn open_artifact_reader(
+        &self,
+        artifact_id: &str,
+        store_instance_id: &str,
+        control: &SessionControl,
+    ) -> Result<crate::ArtifactReader, SessionError> {
+        self.read_artifact_bytes(
+            artifact_id,
+            store_instance_id,
+            self.budget.max_artifact_bytes,
+            control,
+        )
+        .map(crate::ArtifactReader)
+    }
+
     /// Reads an entire retained artifact in a single reachability check and SHA-256 verification pass.
     ///
     /// Rejects artifacts larger than `max_bytes.min(self.budget.max_artifact_bytes)`.

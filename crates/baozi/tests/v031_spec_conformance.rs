@@ -33,6 +33,18 @@ fn trs_node(name: &str, translation: Vec3) -> Node {
     node
 }
 
+fn vrm1_nodes_and_bones() -> (Vec<Value>, Value) {
+    let mut nodes = Vec::new();
+    let mut human_bones = serde_json::Map::new();
+    for (index, &bone) in VrmHumanoid::REQUIRED_V1_BONES.iter().enumerate() {
+        nodes.push(json!({ "name": bone }));
+        human_bones.insert(bone.into(), json!({ "node": index }));
+    }
+    let children: Vec<usize> = (1..nodes.len()).collect();
+    nodes[0]["children"] = json!(children);
+    (nodes, Value::Object(human_bones))
+}
+
 #[test]
 fn extended_collider_optional_shape_core_fallback_and_unit_plane_normal() {
     // 1. Legal VRMC_springBone_extended_collider omitting `shape` uses core shape and round-trips.
@@ -292,27 +304,27 @@ fn strict_rejects_vrm_arrays_as_structs_f64_boundary_overruns_empty_arrays_reser
             .is_err()
     );
 
+    let (vrm1_nodes, vrm1_bones) = vrm1_nodes_and_bones();
     let bad_lookat_max = json!({
         "asset": { "version": "2.0" },
         "extensionsUsed": ["VRMC_vrm"],
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "name": "hips" }],
+        "nodes": vrm1_nodes,
         "extensions": {
             "VRMC_vrm": {
                 "specVersion": "1.0",
                 "meta": { "name": "A", "authors": ["B"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
-                "humanoid": { "humanBones": { "hips": { "node": 0 } } },
+                "humanoid": { "humanBones": vrm1_bones },
                 "lookAt": { "rangeMapHorizontalInner": { "inputMaxValue": 180.000001, "outputScale": 10.0 } }
             }
         }
     });
-    assert!(
-        Importer::default()
-            .with_mode(ImportMode::Strict)
-            .read_bytes("lookat_over.gltf", bad_lookat_max.to_string().as_bytes())
-            .is_err()
-    );
+    let err = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("lookat_over.gltf", bad_lookat_max.to_string().as_bytes())
+        .unwrap_err();
+    assert!(err.to_string().contains("[0, 180]"), "{err}");
 
     // 3. MToon RGB factor > 1.0 fails Strict and clamps in Lenient.
     let bad_mtoon_rgb = json!({
@@ -359,7 +371,7 @@ fn strict_rejects_vrm_arrays_as_structs_f64_boundary_overruns_empty_arrays_reser
         "extensionsUsed": ["VRMC_vrm"],
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "name": "hips" }],
+        "nodes": vrm1_nodes,
         "extensions": {
             "VRMC_vrm": {
                 "specVersion": "1.0",
@@ -369,16 +381,15 @@ fn strict_rejects_vrm_arrays_as_structs_f64_boundary_overruns_empty_arrays_reser
                     "licenseUrl": "https://vrm.dev/licenses/1.0/",
                     "references": []
                 },
-                "humanoid": { "humanBones": { "hips": { "node": 0 } } }
+                "humanoid": { "humanBones": vrm1_bones }
             }
         }
     });
-    assert!(
-        Importer::default()
-            .with_mode(ImportMode::Strict)
-            .read_bytes("empty_ref.gltf", empty_arr.to_string().as_bytes())
-            .is_err()
-    );
+    let err = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("empty_ref.gltf", empty_arr.to_string().as_bytes())
+        .unwrap_err();
+    assert!(err.to_string().contains("meta.references"), "{err}");
     let lenient_empty = Importer::default()
         .with_mode(ImportMode::Lenient)
         .read_bytes("empty_ref.gltf", empty_arr.to_string().as_bytes())
@@ -396,25 +407,24 @@ fn strict_rejects_vrm_arrays_as_structs_f64_boundary_overruns_empty_arrays_reser
         "extensionsUsed": ["VRMC_vrm"],
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "name": "hips" }],
+        "nodes": vrm1_nodes,
         "extensions": {
             "VRMC_vrm": {
                 "specVersion": "1.0",
                 "meta": { "name": "A", "authors": ["B"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
-                "humanoid": { "humanBones": { "hips": { "node": 0 } } },
+                "humanoid": { "humanBones": vrm1_bones },
                 "expressions": { "custom": { "happy": {} } }
             }
         }
     });
-    assert!(
-        Importer::default()
-            .with_mode(ImportMode::Strict)
-            .read_bytes(
-                "reserved_custom.gltf",
-                reserved_custom.to_string().as_bytes()
-            )
-            .is_err()
-    );
+    let err = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes(
+            "reserved_custom.gltf",
+            reserved_custom.to_string().as_bytes(),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("reserved preset"), "{err}");
     let lenient_custom = Importer::default()
         .with_mode(ImportMode::Lenient)
         .read_bytes(
@@ -443,22 +453,21 @@ fn strict_rejects_vrm_arrays_as_structs_f64_boundary_overruns_empty_arrays_reser
         "extensionsUsed": ["VRMC_vrm"],
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "name": "hips" }],
+        "nodes": vrm1_nodes,
         "extensions": {
             "VRMC_vrm": {
                 "specVersion": "1.0",
                 "meta": { "name": "A", "authors": ["B"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
-                "humanoid": { "humanBones": { "hips": { "node": 0 } } },
+                "humanoid": { "humanBones": vrm1_bones },
                 "firstPerson": { "meshAnnotations": [{ "node": 0, "type": "both" }] }
             }
         }
     });
-    assert!(
-        Importer::default()
-            .with_mode(ImportMode::Strict)
-            .read_bytes("nodeless_fp.gltf", nodeless_fp.to_string().as_bytes())
-            .is_err()
-    );
+    let err = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("nodeless_fp.gltf", nodeless_fp.to_string().as_bytes())
+        .unwrap_err();
+    assert!(err.to_string().contains("without a mesh"), "{err}");
 
     // 7. Duplicate extensionsUsed fails Strict and recovers in Lenient.
     let dup_ext = json!({
@@ -466,21 +475,20 @@ fn strict_rejects_vrm_arrays_as_structs_f64_boundary_overruns_empty_arrays_reser
         "extensionsUsed": ["VRMC_vrm", "VRMC_vrm"],
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "name": "hips" }],
+        "nodes": vrm1_nodes,
         "extensions": {
             "VRMC_vrm": {
                 "specVersion": "1.0",
                 "meta": { "name": "A", "authors": ["B"], "licenseUrl": "https://vrm.dev/licenses/1.0/" },
-                "humanoid": { "humanBones": { "hips": { "node": 0 } } }
+                "humanoid": { "humanBones": vrm1_bones }
             }
         }
     });
-    assert!(
-        Importer::default()
-            .with_mode(ImportMode::Strict)
-            .read_bytes("dup_ext.gltf", dup_ext.to_string().as_bytes())
-            .is_err()
-    );
+    let err = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("dup_ext.gltf", dup_ext.to_string().as_bytes())
+        .unwrap_err();
+    assert!(err.to_string().contains("duplicate"), "{err}");
     let lenient_dup = Importer::default()
         .with_mode(ImportMode::Lenient)
         .read_bytes("dup_ext.gltf", dup_ext.to_string().as_bytes())
@@ -625,13 +633,31 @@ fn vrm0_render_queue_overflow_json_int_unlit_zwrite_and_license_enum_validation(
     m.license_url = Some("https://vrm.dev/licenses/1.0/".into());
     m.avatar_permission = Some("invalidEnum".into());
     avatar.meta = Some(m);
-    avatar.humanoid = Some(VrmHumanoid::new(std::collections::BTreeMap::from([(
+    let mut bones = std::collections::BTreeMap::from([(
         "hips".into(),
         baozi::scene::vrm::VrmHumanBone::new(hips),
-    )])));
+    )]);
+    for &bone in VrmHumanoid::REQUIRED_V1_BONES {
+        bones.entry(bone.into()).or_insert_with(|| {
+            baozi::scene::vrm::VrmHumanBone::new(
+                bad_export_scene
+                    .add_child_node(hips, trs_node(bone, Vec3::ZERO))
+                    .unwrap(),
+            )
+        });
+    }
+    avatar.humanoid = Some(VrmHumanoid::new(bones));
     let mut vrm = VrmData::new(VrmSpecVersion::V1);
     vrm.avatar = Some(avatar);
     bad_export_scene.vrm = Some(Box::new(vrm));
+    let strict_err = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("bad_meta_out.gltf", &bad_export_scene)
+        .unwrap_err();
+    assert!(
+        strict_err.to_string().contains("avatarPermission"),
+        "{strict_err}"
+    );
     let (bytes, rep) = Exporter::default()
         .with_mode(ExportMode::Lenient)
         .export_to_bytes("bad_meta_out.gltf", &bad_export_scene)
@@ -988,5 +1014,202 @@ fn spring_bone_inside_capsule_collinear_sphere_ancestor_collider_nonuniform_plan
     assert!(
         (t_refl - Vec3::new(t_orig.x, t_orig.y, -t_orig.z)).length() < 1e-4,
         "degenerate plane tangent must be reflection-equivariant: orig={t_orig:?}, refl={t_refl:?}"
+    );
+}
+
+#[test]
+fn vrm1_strict_15_bone_and_meta_profile_enforcement_across_import_normalize_and_export() {
+    let (vrm1_nodes, vrm1_bones) = vrm1_nodes_and_bones();
+    let complete = json!({
+        "asset": { "version": "2.0" },
+        "extensionsUsed": ["VRMC_vrm"],
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": vrm1_nodes,
+        "extensions": {
+            "VRMC_vrm": {
+                "specVersion": "1.0",
+                "meta": {
+                    "name": "Complete Avatar",
+                    "authors": ["Baozi"],
+                    "licenseUrl": "https://vrm.dev/licenses/1.0/",
+                    "avatarPermission": "everyone",
+                    "commercialUsage": "personalNonProfit",
+                    "creditNotation": "required",
+                    "modification": "prohibited"
+                },
+                "humanoid": { "humanBones": vrm1_bones }
+            }
+        }
+    });
+
+    // 1. Complete 15-bone + canonical meta passes Strict import -> Strict export -> Strict reimport.
+    let imported = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("complete.vrm", complete.to_string().as_bytes())
+        .unwrap();
+    let avatar = imported
+        .scene
+        .vrm
+        .as_deref()
+        .unwrap()
+        .avatar
+        .as_ref()
+        .unwrap();
+    assert!(avatar.is_complete_v1_profile());
+    let (glb, export_report) = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("complete.glb", &imported.scene)
+        .unwrap();
+    assert!(export_report.diagnostics.is_empty());
+    let reimported = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("complete.glb", &glb)
+        .unwrap();
+    assert!(
+        reimported
+            .scene
+            .vrm
+            .as_deref()
+            .unwrap()
+            .avatar
+            .as_ref()
+            .unwrap()
+            .is_complete_v1_profile()
+    );
+
+    // 2. Missing one required bone (14 of 15) fails Strict import and Strict export;
+    //    Lenient preserves the 14 bones and detaches into extras on export.
+    let mut partial = complete.clone();
+    partial["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]
+        .as_object_mut()
+        .unwrap()
+        .remove("leftHand");
+    let err = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("partial.vrm", partial.to_string().as_bytes())
+        .unwrap_err();
+    assert!(err.to_string().contains("leftHand"), "{err}");
+    let lenient_partial = Importer::default()
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("partial.vrm", partial.to_string().as_bytes())
+        .unwrap();
+    assert!(
+        lenient_partial
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "vrm.avatar_humanoid")
+    );
+    let export_err = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("partial_out.gltf", &lenient_partial.scene)
+        .unwrap_err();
+    assert!(export_err.to_string().contains("leftHand"), "{export_err}");
+    let (detached_bytes, detached_rep) = Exporter::default()
+        .with_mode(ExportMode::Lenient)
+        .export_to_bytes("partial_out.gltf", &lenient_partial.scene)
+        .unwrap();
+    assert!(
+        detached_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "gltf.vrm_avatar")
+    );
+    let detached_doc: Value = serde_json::from_slice(&detached_bytes).unwrap();
+    assert!(detached_doc.pointer("/extensions/VRMC_vrm").is_none());
+    assert!(
+        detached_doc
+            .pointer("/extras/baoziVrmMetadata/avatar/humanoid/humanBones/hips")
+            .is_some()
+    );
+
+    // 3. Non-canonical licenseUrl and blank author fail Strict import & export,
+    //    while Lenient preserves raw values verbatim without inventing permissions.
+    let mut bad_meta = complete.clone();
+    bad_meta["extensions"]["VRMC_vrm"]["meta"]["licenseUrl"] = json!("https://example.invalid/");
+    bad_meta["extensions"]["VRMC_vrm"]["meta"]["authors"] = json!([""]);
+    let err = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("bad_meta.vrm", bad_meta.to_string().as_bytes())
+        .unwrap_err();
+    assert!(err.to_string().contains("meta.authors"), "{err}");
+    let lenient_meta = Importer::default()
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("bad_meta.vrm", bad_meta.to_string().as_bytes())
+        .unwrap();
+    assert!(
+        lenient_meta
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "vrm.avatar_meta")
+    );
+    let meta_ir = lenient_meta
+        .scene
+        .vrm
+        .as_deref()
+        .unwrap()
+        .avatar
+        .as_ref()
+        .unwrap()
+        .meta
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        meta_ir.license_url.as_deref(),
+        Some("https://example.invalid/")
+    );
+    assert_eq!(meta_ir.authors, vec![String::new()]);
+    assert!(
+        Exporter::default()
+            .with_mode(ExportMode::Strict)
+            .export_to_bytes("bad_meta_out.gltf", &lenient_meta.scene)
+            .is_err()
+    );
+
+    // 4. NormalizeVrm surfaces remaining VRM 1.0 profile gaps (missing meta fields + missing bones)
+    //    and Strict export refuses to emit the incomplete upgraded avatar as VRMC_vrm.
+    let mut v0_scene = Scene::new();
+    v0_scene.space = SceneSpace::GLTF;
+    let hips = v0_scene.add_root_node(trs_node("hips", Vec3::ZERO));
+    let mut v0_avatar = VrmAvatar::new("0.0");
+    v0_avatar.meta = Some(VrmMeta::default());
+    v0_avatar.humanoid = Some(VrmHumanoid::new(std::collections::BTreeMap::from([(
+        "hips".into(),
+        baozi::scene::vrm::VrmHumanBone::new(hips),
+    )])));
+    let mut v0_data = VrmData::new(VrmSpecVersion::V0);
+    v0_data.avatar = Some(v0_avatar);
+    v0_scene.vrm = Some(Box::new(v0_data));
+
+    let mut ctx = PassContext::new();
+    NormalizeVrm::default()
+        .run(&mut v0_scene, &mut ctx)
+        .unwrap();
+    assert!(
+        ctx.diagnostics()
+            .iter()
+            .any(|d| d.message.contains("meta.name")),
+        "{:?}",
+        ctx.diagnostics()
+    );
+    assert!(
+        ctx.diagnostics()
+            .iter()
+            .any(|d| d.message.contains("meta.authors")),
+        "{:?}",
+        ctx.diagnostics()
+    );
+    assert!(
+        ctx.diagnostics()
+            .iter()
+            .any(|d| d.message.contains("missing required VRM 1.0 bone")),
+        "{:?}",
+        ctx.diagnostics()
+    );
+    assert!(
+        Exporter::default()
+            .with_mode(ExportMode::Strict)
+            .export_to_bytes("incomplete_v0_upgrade.glb", &v0_scene)
+            .is_err()
     );
 }

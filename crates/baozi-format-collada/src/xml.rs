@@ -5,7 +5,6 @@ use baozi_import::{
     ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind, SourceLocation,
     util::xml::{Attribute, Event, StartTag, XmlOptions, XmlReader},
 };
-use quick_xml::{NsReader, events::Event as ProbeEvent};
 
 use crate::{invalid, push};
 
@@ -95,17 +94,8 @@ impl<'a> Element<'a> {
 }
 
 pub(crate) fn matches_header(header: &[u8]) -> bool {
-    let mut reader = NsReader::from_reader(header);
-    loop {
-        match reader.read_event() {
-            Ok(ProbeEvent::Start(tag) | ProbeEvent::Empty(tag)) => {
-                return tag.local_name().into_inner() == "COLLADA";
-            }
-            Ok(ProbeEvent::Decl(_) | ProbeEvent::Comment(_) | ProbeEvent::PI(_)) => {}
-            Ok(ProbeEvent::Text(text)) if text.trim().is_empty() => {}
-            _ => return false,
-        }
-    }
+    baozi_import::util::xml::probe_root_element(header)
+        .is_some_and(|root| root.local_name == "COLLADA")
 }
 
 impl<'a> Document<'a> {

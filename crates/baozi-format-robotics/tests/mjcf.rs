@@ -923,10 +923,21 @@ fn diamond_include_bomb_hits_expansion_limit_without_exponential_blowup() {
 #[test]
 fn multiple_unnamed_defaults_compiler_assetdir_light_cutoff_doctype_and_dependencies() {
     let doctype = b"<!DOCTYPE mujoco><mujoco><worldbody/></mujoco>";
-    let doctype_err = importer().read_bytes("doctype.xml", doctype).unwrap_err();
+    assert_eq!(
+        MjcfImporter.can_read(&ProbeInput::new(doctype, Some("xml"), None)),
+        MatchConfidence::None
+    );
+    assert!(matches!(
+        importer()
+            .read_bytes("doctype.xml", doctype)
+            .unwrap_err()
+            .kind(),
+        ImportErrorKind::UnknownFormat(_)
+    ));
+    let doctype_err = importer().read_bytes("doctype.mjcf", doctype).unwrap_err();
     assert!(
         matches!(doctype_err.kind(), ImportErrorKind::InvalidData { message, .. } if message.contains("document types")),
-        "DOCTYPE header should sniff as MJCF rather than UnknownFormat: {doctype_err}"
+        "explicit MJCF import should reject document types: {doctype_err}"
     );
 
     let xml = r#"<mujoco model="compat">
@@ -952,7 +963,7 @@ fn multiple_unnamed_defaults_compiler_assetdir_light_cutoff_doctype_and_dependen
     let mut io = MemoryAssetIo::new();
     put(&mut io, "model.xml", xml);
 
-    // Dependency discovery works with DOCTYPE and compiler assetdir.
+    // Dependency discovery respects compiler assetdir.
     let deps = importer()
         .list_dependencies_asset(&io, &path("model.xml"))
         .unwrap();

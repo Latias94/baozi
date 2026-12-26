@@ -639,40 +639,4 @@ fn module_paths_stay_inside_the_entry_directory() {
     );
 }
 
-#[test]
-fn head_publication_failure_restores_existing_source_and_removes_new_source() {
-    let mut ws = Workspace::new(ENTRY);
-    let baseline = ws.summary().head;
-    let store = ws.entry.with_file_name("session");
-    ws.session = Session::new(FsStore::open(store).unwrap().with_fault_injector(|stage| {
-        if stage == FaultPoint::AfterHeadSyncBeforeRename {
-            return Err(io::Error::other("head publication interrupted"));
-        }
-        Ok(())
-    }));
-    let newer = ENTRY.replace("10mm", "20mm");
-    let batch = EditRequest::new(
-        "broken-publish",
-        baseline.expected(),
-        vec![
-            EditOp::WriteModule {
-                path: "entry.bzi".into(),
-                content: newer,
-            },
-            EditOp::WriteModule {
-                path: "helper.bzi".into(),
-                content: HELPER.into(),
-            },
-        ],
-    );
-    assert_eq!(
-        ws.session
-            .execute_module_edit(batch, &ws.entry, &ws.control)
-            .unwrap_err()
-            .kind,
-        SessionErrorKind::Io
-    );
-    assert_eq!(ws.session.head(&ws.control).unwrap(), baseline);
-    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), ENTRY);
-    assert!(!ws.entry.with_file_name("helper.bzi").exists());
-}
+mod publish_recovery;

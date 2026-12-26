@@ -20,7 +20,7 @@ impl<'a> Appearance<'a> {
     ) -> Result<Option<(usize, &'a TexcoordChannel)>, ExportError> {
         let Some(channel) = primitive.texcoord(binding.uv_set) else {
             ctx.warn_loss(
-                "3mf.uv_channels",
+                "3mf.missing_uv_channel",
                 format!("{label}: the base-color texture has no matching UV channel"),
             )?;
             return Ok(None);

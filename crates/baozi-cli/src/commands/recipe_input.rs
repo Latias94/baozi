@@ -381,10 +381,18 @@ impl SourceResolver for BziModules {
     }
 
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError> {
+        self.resolve_bounded(logical_ref, ModelBudget::default().max_recipe_bytes)
+    }
+
+    fn resolve_bounded(
+        &self,
+        logical_ref: &str,
+        max_bytes: usize,
+    ) -> Result<Option<String>, ModelError> {
         let Some(resolver) = &self.filesystem else {
-            return NullResolver.resolve(logical_ref);
+            return NullResolver.resolve_bounded(logical_ref, max_bytes);
         };
-        let source = resolver.resolve(logical_ref)?;
+        let source = resolver.resolve_bounded(logical_ref, max_bytes)?;
         if source.is_some() {
             self.inputs
                 .borrow_mut()

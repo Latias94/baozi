@@ -94,13 +94,13 @@ baozi-format-robotics = { workspace = true, optional = true }
 [dev-dependencies]
 base64.workspace = true
 criterion.workspace = true
-png = "0.18"
+png = { workspace = true, default-features = true }
 rawzip.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 rayon.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 
 [[example]]
 name = "load_file"

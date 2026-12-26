@@ -15,6 +15,7 @@ mod validation;
 pub use avatar::*;
 pub use constraints::*;
 pub use spring_bone::*;
+pub use validation::VrmV1ProfileIssue;
 
 /// VRM specification generation of the authored asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

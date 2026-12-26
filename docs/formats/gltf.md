@@ -92,8 +92,14 @@ indirection) can be retained without opening a new external dependency. Hybrid d
 both `VRM` and `VRMC_vrm` fail in Strict mode and prefer VRM 1.0 with a diagnostic in Lenient mode.
 Required extensions report an error when the selected scene omits their node or material
 references. Optional VRM references outside the selected scene are filtered with a diagnostic.
-Import and export accept partial authored humanoid maps; scene selection and subtree extraction
-clear the avatar profile if they remove an authored bone required by VRM 1.0. `baozi-eval` (with
+Strict VRM 1.0 import and export enforce the complete `VRMC_vrm` 1.0 profile via
+`VrmAvatar::v1_profile_issues()` (`meta` required `name`, non-empty `authors`, canonical
+`licenseUrl` `https://vrm.dev/licenses/1.0/`, valid license enums, and all 15 required humanoid
+bones on distinct nodes). Lenient import retains partial or non-conforming authored avatars with
+`vrm.avatar_profile`, `vrm.avatar_meta`, and `vrm.avatar_humanoid` warnings without inventing
+license terms; Lenient export detaches incomplete profiles into `extras.baoziVrmMetadata` with
+`gltf.vrm_avatar`. Scene selection and subtree extraction clear the avatar profile if they remove
+an authored bone required by VRM 1.0. `baozi-eval` (with
 feature `vrm`) evaluates both `VrmConstraints` and real-time Verlet `VrmSpringBoneSolver` in the
 authored glTF basis. glTF export writes native VRM 1.0 extensions and reports `gltf.vrm_version`
 for `VrmSpecVersion::V0` payloads instead of silently stamping them as VRM 1.0.

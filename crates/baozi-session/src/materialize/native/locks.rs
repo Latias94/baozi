@@ -1,11 +1,13 @@
+use crate::store::wait_for_lock;
 use std::fs::{File, Metadata, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-use crate::{SessionControl, SessionError, SessionErrorKind as Kind};
+use crate::{SessionControl, SessionError};
 
-use super::super::paths::{NativeRoot, excluded, has_multiple_links, same_identity};
+use super::super::paths::{
+    DirectoryIdentity, NativeRoot, excluded, has_multiple_links, same_identity,
+};
 use super::{Guard, conflict};
 
 pub(super) const DIRECTORY_LOCK: &str = ".baozi-materialize.lock";
@@ -32,10 +34,11 @@ pub(super) fn lock_directory(
         .inspect(path)?
         .filter(Metadata::is_dir)
         .ok_or_else(|| conflict(path, "destination directory changed"))?;
+    let identity = DirectoryIdentity::capture(path, &before)?;
     #[cfg(unix)]
     let file = {
         let dir = File::open(path)?;
-        if !same_identity(&before, &dir.metadata()?) {
+        if !identity.matches(path, &dir.metadata()?)? {
             return Err(conflict(
                 path,
                 "destination directory changed while opening it",
@@ -52,7 +55,7 @@ pub(super) fn lock_directory(
     };
     if !guard
         .inspect(path)?
-        .is_some_and(|after| after.is_dir() && same_identity(&before, &after))
+        .is_some_and(|after| identity.matches(path, &after).unwrap_or(false))
     {
         return Err(conflict(
             path,
@@ -104,27 +107,32 @@ fn lock_regular_file(
 }
 
 fn wait(file: &File, path: &Path, control: &SessionControl) -> Result<(), SessionError> {
-    let start = Instant::now();
-    let mut delay = Duration::from_millis(2);
-    loop {
-        control.check()?;
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-            Err(TryLockError::WouldBlock) => {
-                let left = control.lock_timeout.saturating_sub(start.elapsed());
-                if left.is_zero() {
-                    return Err(SessionError::new(
-                        Kind::LockTimeout,
-                        format!(
-                            "timed out acquiring materialization lock for {}",
-                            path.display()
-                        ),
-                    ));
-                }
-                std::thread::sleep(delay.min(left));
-                delay = (delay * 2).min(Duration::from_millis(50));
-            }
-        }
-    }
+    wait_for_lock(
+        &format!("materialization lock for {}", path.display()),
+        control,
+        || match file.try_lock() {
+            Ok(()) => Ok(Some(())),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+            Err(TryLockError::WouldBlock) => Ok(None),
+        },
+    )
+}
+
+#[test]
+fn busy_materialization_lock_respects_deadline_and_cancellation() {
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    let lock = temp.reopen().unwrap();
+    lock.lock().unwrap();
+    let control = SessionControl {
+        lock_timeout: std::time::Duration::from_millis(1),
+        ..Default::default()
+    };
+    let attempt = || {
+        wait(temp.as_file(), temp.path(), &control)
+            .unwrap_err()
+            .kind
+    };
+    assert_eq!(attempt(), crate::SessionErrorKind::LockTimeout);
+    control.cancellation.cancel();
+    assert_eq!(attempt(), crate::SessionErrorKind::Cancelled);
 }

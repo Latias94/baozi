@@ -456,7 +456,9 @@ fn read_mtoon(
         "parametricRimColorFactor",
         ctx,
     )?;
-    toon.rim_fresnel_power = raw.parametric_rim_fresnel_power_factor.unwrap_or(5.0);
+    toon.rim_fresnel_power = raw
+        .parametric_rim_fresnel_power_factor
+        .unwrap_or(toon.rim_fresnel_power);
     toon.rim_lift = raw.parametric_rim_lift_factor.map_or(0.0, |v| v.0);
     if let Some(mix) = raw.rim_lighting_mix_factor {
         toon.rim_lighting_mix = mix;

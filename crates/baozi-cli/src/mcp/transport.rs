@@ -117,10 +117,19 @@ enum Pending {
 }
 
 impl Pending {
-    fn id(&self) -> Option<&RawValue> {
+    fn mutation_id(&self) -> Option<String> {
         match self {
-            Self::Response(response) => response.id(),
-            Self::Job(job) => Some(&job.id),
+            Self::Job(job) if matches!(job.method, Method::Call) => {
+                dispatch::mutation_id(job.params.as_deref())
+            }
+            _ => None,
+        }
+    }
+
+    fn reserve(&self, mutation: Option<&str>) -> usize {
+        match self {
+            Self::Response(response) => fallback_size(response.id(), None),
+            Self::Job(job) => fallback_size(Some(&job.id), mutation),
         }
     }
 }
@@ -144,6 +153,7 @@ pub(super) fn serve(
     roots: &AuthorizedRoots,
     active: &Arc<ActiveRequests>,
     limit: usize,
+    drain_timeout: Duration,
 ) -> io::Result<()> {
     let (output, writer) = Output::start(active)?;
     // Every enqueued frame contains at least one registered job. The item-count
@@ -151,16 +161,27 @@ pub(super) fn serve(
     let (sender, receiver) = mpsc::sync_channel(MAX_PENDING_JOBS);
     let reader_output = output.clone();
     let reader_active = active.clone();
+    let (drained, completion) = mpsc::channel();
     let reader = std::thread::Builder::new()
         .name("baozi-mcp-stdin".into())
         .spawn(move || {
-            read_loop(
+            let result = read_loop(
                 io::stdin().lock(),
                 limit,
                 &reader_output,
                 &reader_active,
                 sender,
-            )
+            );
+            // The reader knows EOF even when the worker is blocked submitting a frame
+            // or waiting for a stdout acknowledgement. Use one deadline for both.
+            drop(reader_output);
+            if matches!(
+                completion.recv_timeout(drain_timeout),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                reader_active.interrupt();
+            }
+            result
         })?;
 
     // Normal stdin EOF drains accepted work. A failed output pipe instead cancels
@@ -187,9 +208,6 @@ pub(super) fn serve(
     if active.stopped() {
         return active.output_result();
     }
-    let read_result = reader
-        .join()
-        .map_err(|_| io::Error::other("MCP reader panicked"))?;
     while !writer.is_finished() && !active.stopped() {
         std::thread::sleep(POLL);
     }
@@ -199,7 +217,10 @@ pub(super) fn serve(
     writer
         .join()
         .map_err(|_| io::Error::other("MCP writer panicked"))?;
-    read_result
+    let _ = drained.send(());
+    reader
+        .join()
+        .map_err(|_| io::Error::other("MCP reader panicked"))?
 }
 
 fn read_loop(
@@ -335,20 +356,24 @@ fn decode(
         vec![Request::parse(raw)]
     };
     if batch {
-        // Reserve enough bytes to echo every response ID with a compact error
-        // even if all successful results exceed the cumulative byte budget.
+        // Reject before registering jobs or executing any mutation.
         let reserve = parsed
             .iter()
             .map(|item| match item {
-                Ok((request, _)) => request.id.map_or(0, |id| fallback_size(Some(id))),
-                Err(error) => fallback_size(error.id()),
+                Ok((request, _)) => request.id.map_or(0, |id| {
+                    let mutation = (request.method == "tools/call")
+                        .then(|| dispatch::mutation_id(request.params))
+                        .flatten();
+                    fallback_size(Some(id), mutation.as_deref())
+                }),
+                Err(error) => fallback_size(error.id(), None),
             })
             .fold(2usize, usize::saturating_add);
         if reserve > response_budget {
             return Err(Response::error(
                 None,
                 INVALID_REQUEST,
-                "MCP batch response IDs exceed the byte budget",
+                "MCP batch response IDs and receipts exceed the byte budget",
             ));
         }
     }
@@ -504,4 +529,24 @@ fn read_frame(input: &mut impl BufRead, limit: usize) -> io::Result<Frame> {
             });
         }
     }
+}
+
+#[test]
+fn batch_reserves_receipts_before_admission_and_strips_images_first() {
+    let active = ActiveRequests::default();
+    let mut ready = Lifecycle::Ready {
+        protocol_version: "2025-03-26",
+    };
+    let line = json!([{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit","arguments":{"request_id":"key","expected_head":"force_latest","ops":[{"op":"set_name","name":"new"}]}}}]).to_string();
+    assert!(decode(line.as_bytes(), &active, &mut ready, 256).is_err());
+    assert_eq!(active.available(), MAX_PENDING_JOBS);
+    let work = decode(line.as_bytes(), &active, &mut ready, 1024)
+        .ok()
+        .unwrap();
+    let bytes = work.encode(&active,1024,|_|Body::result(json!({"isError":false,"content":[{"type":"text","text":"receipt"},{"type":"image","data":"x".repeat(1024)}]}))).unwrap().unwrap();
+    let replies: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        replies[0]["result"]["content"],
+        json!([{"type":"text","text":"receipt"}])
+    );
 }

@@ -1,4 +1,4 @@
-use baozi_core::{Material, MetadataValue, ToonFactors, ToonOutlineWidthMode};
+use baozi_core::{Material, MetadataValue, ToonOutlineWidthMode};
 use serde_json::json;
 
 use super::binding::{self, Group};
@@ -11,11 +11,7 @@ pub(super) fn write(
     material: &Material,
     location: &str,
 ) -> Result<JsonObject, ExportError> {
-    let factors = material.toon.unwrap_or_else(|| {
-        let mut factors = ToonFactors::default();
-        factors.rim_fresnel_power = 5.0;
-        factors
-    });
+    let factors = material.toon.unwrap_or_default();
     let source = metadata_map(&material.metadata, MTOON);
     let z_write = factors.transparent_with_z_write;
     let queue_range = factors.render_queue_offset_range(material.alpha_mode);

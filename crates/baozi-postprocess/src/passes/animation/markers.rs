@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    hash::{Hash, Hasher},
+};
 
 use baozi_core::AnimationMarker;
 
@@ -48,51 +51,68 @@ pub(super) fn sanitize_markers(
             markers.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| a.name.cmp(&b.name)));
             repairs += 1;
         }
-        // Group kept indices by (name, duration_bits) so dense simultaneous markers with
-        // distinct names deduplicate in O(N) instead of scanning all intervening names.
-        let mut unique: Vec<AnimationMarker> = Vec::new();
-        unique.try_reserve(markers.len())?;
-        let mut buckets: HashMap<(String, Option<u64>), Vec<usize>> = HashMap::new();
-        for (idx, marker) in markers.drain(..).enumerate() {
+        // Borrow the sorted input until all decisions are made. Only kept markers
+        // advance the window, so chains of near-duplicates keep their first event.
+        let mut latest = HashMap::new();
+        latest.try_reserve(markers.len())?;
+        let mut keep = Vec::new();
+        keep.try_reserve_exact(markers.len())?;
+        for (idx, marker) in markers.iter().enumerate() {
             checkpoint(Some(ctx), idx)?;
-            let key = (marker.name.clone(), marker.duration.map(f64::to_bits));
-            let mut is_dup = false;
-            if let Some(indices) = buckets.get(&key) {
-                for (scan, &prev_idx) in indices.iter().rev().enumerate() {
-                    checkpoint(Some(ctx), scan)?;
-                    let existing = &unique[prev_idx];
+            // NaN metadata/duration values are non-reflexive under equality, so a marker
+            // containing NaN can never duplicate another distinct marker; bypass the map
+            // to avoid O(N^2) hash bucket collisions on identical NaN bit patterns.
+            if marker.duration.is_some_and(f64::is_nan)
+                || crate::passes::metadata_hash::metadata_map_has_nan(&marker.metadata)
+            {
+                keep.push(true);
+                continue;
+            }
+            let duplicate = match latest.entry(MarkerKey(marker)) {
+                Entry::Vacant(slot) => {
+                    slot.insert(marker.time);
+                    false
+                }
+                Entry::Occupied(mut slot) => {
+                    let previous = *slot.get();
                     let within = if min_key_interval_sec > 0.0 {
-                        marker.time - existing.time <= min_key_interval_sec
+                        marker.time - previous <= min_key_interval_sec
                     } else {
-                        existing.time.to_bits() == marker.time.to_bits()
+                        previous.to_bits() == marker.time.to_bits()
                     };
                     if !within {
-                        break;
+                        slot.insert(marker.time);
                     }
-                    if existing.metadata == marker.metadata {
-                        is_dup = true;
-                        break;
-                    }
+                    within
                 }
-            }
-            if is_dup {
-                repairs += 1;
-            } else {
-                let out_idx = unique.len();
-                unique.push(marker);
-                let bucket = buckets.entry(key).or_default();
-                // Prune indices older than the active dedup window to bound bucket scan work.
-                if min_key_interval_sec == 0.0
-                    && bucket.last().is_some_and(|&i| {
-                        unique[i].time.to_bits() != unique[out_idx].time.to_bits()
-                    })
-                {
-                    bucket.clear();
-                }
-                bucket.push(out_idx);
-            }
+            };
+            keep.push(!duplicate);
+            repairs += usize::from(duplicate);
         }
-        *markers = unique;
+        drop(latest);
+        let mut keep = keep.into_iter();
+        markers.retain(|_| keep.next().expect("one decision per marker"));
     }
     Ok(repairs)
 }
+
+struct MarkerKey<'a>(&'a AnimationMarker);
+
+impl Hash for MarkerKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.name.hash(state);
+        self.0.duration.map(f64::to_bits).hash(state);
+        crate::passes::metadata_hash::hash_metadata_map(&self.0.metadata, state);
+    }
+}
+
+impl PartialEq for MarkerKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        // Preserve reflexivity for a key containing NaN without merging distinct NaNs.
+        std::ptr::eq(self.0, other.0)
+            || (self.0.name == other.0.name
+                && self.0.duration.map(f64::to_bits) == other.0.duration.map(f64::to_bits)
+                && self.0.metadata == other.0.metadata)
+    }
+}
+impl Eq for MarkerKey<'_> {}

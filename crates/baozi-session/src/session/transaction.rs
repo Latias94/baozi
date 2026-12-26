@@ -8,10 +8,10 @@ use crate::diagnostics::AuditSnapshot;
 use crate::disk_recipe::DiskWrite;
 use crate::disk_recipe::SavedWorkspace;
 use crate::edit::{apply_ops_with_control, locate_bzi_error};
-use crate::error::{corrupt, invalid};
+use crate::error::invalid;
 use crate::history::{
     HeadManifest, ReceiptIndex, check_expected, check_request_id, encode_revision, head_conflict,
-    load_commit, previous_content, read_commit_revision, read_revision,
+    previous_content, read_commit_revision, read_revision,
 };
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::request::validate_render_outputs;
@@ -20,15 +20,19 @@ use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
     ChangedParts, CheckpointRecord, CommitAction, CommitRecord, DiskRecipeBinding, EditRequest,
     GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec, RecipeRevision,
-    SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest,
-    UndoTarget,
+    SessionControl, SessionError, SessionErrorKind, SessionReceipt, SessionRequest, UndoTarget,
 };
 
 use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
 
 mod history_edit;
+mod replay;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod workspace;
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use replay::use_workspace_asset_root;
+use replay::{check_binding, intent_conflict, prior_head, replay_direct, resolve_edit_plan};
 
 type EditResolver<'a, 'plan> =
     dyn Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'plan>, SessionError> + 'a;
@@ -61,6 +65,34 @@ struct Delivery {
 }
 
 impl Session {
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(super) fn replay_workspace(
+        &self,
+        request: &SessionRequest,
+        entry: &Path,
+        control: &SessionControl,
+    ) -> Result<Option<SessionReceipt>, SessionError> {
+        let (id, _) = request.mutation().expect("workspace mutation");
+        if let SessionRequest::Edit(edit) = request {
+            validate_render_outputs(&edit.outputs.renders, edit.outputs.visual_diff.as_ref())?;
+        }
+        check_request_id(id)?;
+        let maint = self.store.maint(false, control)?;
+        let head = maint.commit(false, control)?.read_head()?;
+        let index = ReceiptIndex::load(&maint, &head)?;
+        if !index.entries.contains_key(id) {
+            return Ok(None);
+        }
+        replay_direct(
+            &maint,
+            &head,
+            &index,
+            id,
+            &self.intent_digest(request)?,
+            matches!(request, SessionRequest::Edit(_)).then_some(entry),
+        )
+    }
+
     pub(super) fn mutate(
         &self,
         mut request: SessionRequest,
@@ -87,7 +119,14 @@ impl Session {
         let baseline = maint.commit(false, control)?.read_head()?;
         let index = ReceiptIndex::load(&maint, &baseline)?;
         if let Some(digest) = &digest
-            && let Some(receipt) = index.replay(&maint, &baseline.public, request_id, digest)?
+            && let Some(receipt) = replay_direct(
+                &maint,
+                &baseline,
+                &index,
+                request_id,
+                digest,
+                authorized_entry,
+            )?
         {
             return Ok(receipt);
         }
@@ -177,12 +216,14 @@ impl Session {
                     CommitAction::Undo | CommitAction::Rollback
                 )
             {
+                let guard = maint.workspace_commit(control)?;
                 let publication = workspace::restore_workspace(
                     &evaluation,
                     entry,
                     previous.as_ref(),
                     &candidate,
                 )?;
+                drop(guard);
                 candidate.workspace = Some(match candidate.workspace.take() {
                     Some(saved) if saved.binding == publication.tree.binding => saved,
                     _ => publication.tree.save(&maint)?,
@@ -190,6 +231,18 @@ impl Session {
                 candidate.disk_write = Some(publication.write);
             }
             candidate
+        };
+        let binding_intent = if candidate.workspace.is_some() {
+            None
+        } else {
+            match &annotations.disk_recipe {
+                None => baseline
+                    .disk_recipe
+                    .clone()
+                    .map(crate::history::BindingIntent::Set),
+                Some(None) => Some(crate::history::BindingIntent::Clear),
+                Some(Some(binding)) => Some(crate::history::BindingIntent::Set(binding.clone())),
+            }
         };
         let disk_recipe = annotations
             .disk_recipe
@@ -222,6 +275,7 @@ impl Session {
             recipe_rev: candidate.recipe_rev,
             input_protection: candidate.input_protection,
             workspace: candidate.workspace,
+            binding_intent,
             action: candidate.action,
             artifacts: receipt.artifacts.clone(),
             build_key: receipt.build_key.clone(),
@@ -248,7 +302,14 @@ impl Session {
                 drop(guard);
                 return self.replay_resolved(&maint, &current, &index, request, resolve);
             }
-            if let Some(receipt) = index.replay(&maint, &current.public, request_id, &digest)? {
+            if let Some(receipt) = replay_direct(
+                &maint,
+                &current,
+                &index,
+                request_id,
+                &digest,
+                authorized_entry,
+            )? {
                 return Ok(receipt);
             }
             if current != baseline {
@@ -270,7 +331,13 @@ impl Session {
             let publish_head = || guard.write_head(&next);
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             let publish_head = || match candidate.disk_write {
-                Some(write) => write.publish(control, publish_head),
+                Some(write) => write.publish(
+                    self.store.root(),
+                    &current.public,
+                    &next.public,
+                    control,
+                    publish_head,
+                ),
                 None => publish_head(),
             };
             receipt.durability_warning = publish_head()?;
@@ -344,6 +411,13 @@ impl Session {
                 _ => error,
             },
         )?;
+        check_binding(
+            store,
+            head,
+            index,
+            request.mutation().unwrap().0,
+            annotations.disk_recipe.as_ref(),
+        )?;
         let digest = self.intent_digest(&request);
         if digest
             .as_ref()
@@ -401,7 +475,7 @@ impl Session {
             if let Some(workspace) = workspace {
                 // Capture source bytes and the disk write plan under the same lock used to
                 // publish them. Release it before compiling and let the final CAS arbitrate.
-                let guard = eval.store.commit(false, eval.control)?;
+                let guard = eval.store.workspace_commit(eval.control)?;
                 let result = workspace.apply(
                     eval,
                     request,
@@ -668,66 +742,6 @@ impl Session {
             disk_write,
         }))
     }
-}
-
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
-fn use_workspace_asset_root(edit: &mut EditRequest, control: &SessionControl) {
-    if edit.asset_ingest.is_none() && control.asset_root.is_some() {
-        edit.asset_ingest = Some(crate::AssetIngest {
-            asset_root: control.asset_root.clone(),
-            ..Default::default()
-        });
-    }
-}
-
-fn resolve_edit_plan<'a>(
-    request: &mut SessionRequest,
-    revision: Option<&RecipeRevision>,
-    resolve: &EditResolver<'_, 'a>,
-) -> Result<EditAnnotations<'a>, SessionError> {
-    let SessionRequest::Edit(edit) = request else {
-        unreachable!("only edit operations are resolved from a baseline");
-    };
-    let plan = resolve(revision)?;
-    edit.ops = plan.ops;
-    edit.import_policy = plan.import_policy;
-    Ok(EditAnnotations {
-        legacy_replay_policy: plan.legacy_replay_policy,
-        format_recipe_error: plan.format_recipe_error,
-        disk_recipe: plan.disk_recipe,
-    })
-}
-
-fn prior_head(
-    store: &Maintenance<'_>,
-    head: &HeadManifest,
-    commit_id: &str,
-    commit_seq: u64,
-) -> Result<SessionHead, SessionError> {
-    if commit_seq > head.public.commit_seq {
-        return Err(corrupt("receipt index sequence is ahead of HEAD"));
-    }
-    let commit = load_commit(store, head, commit_id, commit_seq)?;
-    let commit_seq = commit.commit_seq - 1;
-    let recipe_rev = commit
-        .parent_commit
-        .as_deref()
-        .map(|id| load_commit(store, head, id, commit_seq).map(|parent| parent.recipe_rev))
-        .transpose()?
-        .flatten();
-    Ok(SessionHead {
-        store_instance_id: commit.store_instance_id,
-        commit_seq,
-        recipe_rev,
-        head_commit: commit.parent_commit,
-    })
-}
-
-fn intent_conflict() -> SessionError {
-    SessionError::new(
-        SessionErrorKind::IdempotencyConflict,
-        "request_id already identifies a different intent",
-    )
 }
 
 #[cfg(test)]

@@ -346,6 +346,7 @@ def test_positions_preserve_double_precision_and_missing_streams():
     assert primitive.topology == "points"
     assert scene.inspect_features()["PositionsF64"] == ["mesh#0"]
     assert primitive.normals() is None
+    assert primitive.tangents() is None
     assert primitive.normal_domain is None
     assert primitive.texcoords() is None
     assert primitive.texcoord_sets == []
@@ -1144,6 +1145,98 @@ def test_numpy_accessor_lookup_recovers_after_failures():
         # A NumPy version may expose asarray through its multiarray implementation.
         assert primitive.positions().shape == (3, 3)
     """)
+
+
+@pytest.mark.parametrize("preset,up,front,scale,winding", [
+    ("gltf", "+y", "+z", 1, "ccw"), ("wgpu", "+y", "-z", 1, "ccw"),
+    ("unity", "+y", "+z", 1, "cw"), ("unreal", "+z", "+x", .01, "cw"),
+    ("blender", "+z", "-y", 1, "ccw"), ("vulkan", "+y", "-z", 1, "ccw"),
+    ("directx", "+y", "+z", 1, "cw"), ("opengl", "+y", "-z", 1, "ccw"),
+    ("maya", "+y", "-z", .01, "ccw"), ("godot", "+y", "-z", 1, "cw"),
+    ("cad", "+z", "-y", .001, "ccw"), ("z_up", "+z", "-y", 1, "ccw"),
+])
+def test_target_space_converts_on_import_and_condition(preset, up, front, scale, winding):
+    path = CORPUS / "gltf_import/triangle.glb"
+    original = baozi3d.load_file(path).scene
+    pipeline = baozi3d.PipelineOptions(target_space=preset)
+    for scene in [original.condition(pipeline), baozi3d.load_bytes(path.name, path.read_bytes(), pipeline=pipeline).scene]:
+        space = scene.space
+        assert (space.up_axis, space.front_axis, space.unit_scale_to_meters, space.front_face_winding) == (
+            up, front, scale, winding)
+        scene.validate()
+    assert original.space.front_axis == "+z"
+
+
+def test_tangent_stream_is_cached_read_only_and_survives_owner():
+    scene = baozi3d.load_bytes("triangle.usda", UV_TRIANGLE).scene
+    with pytest.raises(ValueError, match="target_space"):
+        scene.condition({"target_space": "unknown"})
+    primitive = scene.condition({"generate_tangents": True}).meshes[0].primitives[0]
+    assert primitive.tangent_domain == "corner"
+    assert scene.meshes[0].primitives[0].tangent_domain is None
+    view = primitive.tangents()
+    assert view.shape == (3, 4)
+    expected = view.copy()
+    np.testing.assert_allclose(expected[:, :3], [[1, 0, 0]] * 3)
+    np.testing.assert_array_equal(np.abs(expected[:, 3]), np.ones(3))
+    result = assert_cached_stream(primitive.tangents, expected, np.float32)
+    del primitive, scene, view
+    gc.collect()
+    np.testing.assert_array_equal(result, expected)
+
+
+def test_mapping_limits_count_repeated_items_and_utf8_bytes():
+    from itertools import repeat
+
+    class Endless(dict):
+        def items(self):
+            return repeat(next(iter(super().items())))
+
+    scene = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb", limits={"max_nodes": 10}).scene
+    with pytest.raises(baozi3d.BaoziLimitExceededError, match="joint values"):
+        scene.evaluate_joint_pose(Endless(joint=0))
+    with pytest.raises(baozi3d.BaoziLimitExceededError, match="joint values"):
+        scene.evaluate_joint_pose({"雪" * 1_500_000: 0})
+    # Zero custom-property budget must not block valid joint pose inputs.
+    no_props = baozi3d.load_file(
+        CORPUS / "gltf_import/triangle.glb",
+        limits={"max_custom_property_bytes": 0},
+    ).scene
+    assert len(no_props.evaluate_joint_pose({})) >= 0
+    for options in [Endless(source_set=0), {"destination": "雪" * 22_000}]:
+        with pytest.raises(ValueError, match="budget"):
+            scene.condition(pack_uvs=options)
+
+
+def test_mating_exemptions_generator_stops_immediately_on_deep_memory_limit():
+    scene = baozi3d.load_file(CORPUS / "gltf_import/triangle.glb").scene
+    emitted = 0
+    big = baozi3d.ContactMatingExemption(
+        target_leaf_nodes=[0],
+        child_leaf_nodes=[0],
+        reference_node=0,
+        plane_point_local=(0.0, 0.0, 0.0),
+        plane_normal_local=(0.0, 0.0, 1.0),
+        u_axis_local=(1.0, 0.0, 0.0),
+        v_axis_local=(0.0, 1.0, 0.0),
+        footprint_min_uv=(0.0, 0.0),
+        footprint_max_uv=(1.0, 1.0),
+        expected_gap_meters=0.0,
+        label="x" * (1024 * 1024),
+    )
+
+    def endless_big_exemptions():
+        nonlocal emitted
+        while True:
+            emitted += 1
+            yield big
+
+    with pytest.raises(baozi3d.BaoziLimitExceededError, match="contact mating exemptions"):
+        scene.audit(
+            check_contacts=True,
+            mating_exemptions=endless_big_exemptions(),
+        )
+    assert emitted <= 65
 
 
 def test_pipeline_options_have_runtime_type_hints():

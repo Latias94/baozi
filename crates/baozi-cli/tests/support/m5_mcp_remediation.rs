@@ -285,3 +285,35 @@ fn authorized_root_identity_is_checked_again_before_use() {
     assert_eq!(inline["head"]["commit_seq"], 2);
     server.finish(0);
 }
+
+#[test]
+fn oversized_batch_keeps_the_committed_edit_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    apply_box(dir.path());
+    let mut server = Server::start(dir.path(), &["--max-message-bytes", "65536"]);
+    server.init("2025-03-26");
+    let key = "quoted\"\\\n";
+    let mut args = edit(key, json!([{"op":"set_name","name":"committed"}]));
+    // Escaping the receipt text inside the MCP envelope exceeds the input limit.
+    args["message"] = json!("\\".repeat(20000));
+    server.send(json!([
+        request(json!(1), "tools/list", json!({})),
+        request(
+            json!(2),
+            "tools/call",
+            json!({"name":"edit","arguments":args})
+        )
+    ]));
+    let raw = server.receive_raw();
+    assert!(raw.len() <= 65536);
+    let batch: Value = serde_json::from_str(&raw).unwrap();
+    let receipt = super::tool_result(&batch[1], false);
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["request_id"], key);
+    assert_eq!(receipt["head"]["commit_seq"], 2);
+    assert_eq!(
+        cli(dir.path(), &["session", "status", "--session", "work"], 0)["head"],
+        receipt["head"]
+    );
+    server.finish(0);
+}

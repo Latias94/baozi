@@ -45,6 +45,15 @@ pub enum RenderMode {
     Depth,
 }
 
+impl RenderMode {
+    pub(crate) fn split_style(self) -> (Self, Option<RenderShading>) {
+        match self {
+            Self::ShadedWith(style) => (Self::Shaded, Some(style)),
+            mode => (mode, None),
+        }
+    }
+}
+
 impl From<RenderMode> for PreviewMode {
     fn from(mode: RenderMode) -> Self {
         match mode {
@@ -233,8 +242,9 @@ impl RenderSpec {
         config.show_dimensions = self.show_dimensions.unwrap_or_default();
         config.show_vlm_hud = self.vlm_hud.unwrap_or_default();
         config.studio_ibl = self.studio_ibl.unwrap_or_default();
-        config.mode = self.mode.into();
-        if let RenderMode::ShadedWith(shading) = self.mode {
+        let (mode, shading) = self.mode.split_style();
+        config.mode = mode.into();
+        if let Some(shading) = shading {
             config.shading_style = shading.into();
         }
         Ok(config)

@@ -350,15 +350,29 @@ fn each_compression_reaches_strict_readback() {
 fn vrm_with_optional_nulls_and_nested_extensions_reaches_strict_readback() {
     let source = r#"{
     "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
-    "nodes": [{"children": [1]}, {"extensions": {"VRMC_node_constraint": {
-        "specVersion": "1.0", "constraint": {"roll": null, "rotation": {"source": 0}}
-    }}}],
+    "nodes": [
+        {"children": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]},
+        {"extensions": {"VRMC_node_constraint": {
+            "specVersion": "1.0", "constraint": {"roll": null, "rotation": {"source": 0}}
+        }}},
+        {"name": "spine"}, {"name": "leftUpperLeg"}, {"name": "leftLowerLeg"},
+        {"name": "leftFoot"}, {"name": "rightUpperLeg"}, {"name": "rightLowerLeg"},
+        {"name": "rightFoot"}, {"name": "leftUpperArm"}, {"name": "leftLowerArm"},
+        {"name": "leftHand"}, {"name": "rightUpperArm"}, {"name": "rightLowerArm"},
+        {"name": "rightHand"}
+    ],
     "extensionsUsed": ["VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"],
     "extensions": {
         "VRMC_vrm": {
             "specVersion": "1.0", "lookAt": null,
             "meta": {"name": "Avatar", "authors": ["Baozi"], "licenseUrl": "https://vrm.dev/licenses/1.0/"},
-            "humanoid": {"humanBones": {"hips": {"node": 0}, "head": {"node": 1}}}
+            "humanoid": {"humanBones": {
+                "hips": {"node": 0}, "head": {"node": 1}, "spine": {"node": 2},
+                "leftUpperLeg": {"node": 3}, "leftLowerLeg": {"node": 4}, "leftFoot": {"node": 5},
+                "rightUpperLeg": {"node": 6}, "rightLowerLeg": {"node": 7}, "rightFoot": {"node": 8},
+                "leftUpperArm": {"node": 9}, "leftLowerArm": {"node": 10}, "leftHand": {"node": 11},
+                "rightUpperArm": {"node": 12}, "rightLowerArm": {"node": 13}, "rightHand": {"node": 14}
+            }}
         },
         "VRMC_springBone": {"specVersion": "1.0", "springs": [{"center": null, "joints": [{"node": 1}]}]}
     }

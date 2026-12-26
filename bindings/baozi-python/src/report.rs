@@ -115,7 +115,8 @@ pub(crate) fn extend_diagnostics(
     objects
         .try_reserve_exact(rows.len())
         .map_err(|_| PyMemoryError::new_err("could not allocate diagnostics"))?;
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        crate::extract::checkpoint(py, index)?;
         objects.push(Py::new(py, row.into())?);
     }
     Ok(())
@@ -126,7 +127,8 @@ pub(crate) fn diagnostic_list<'py>(
     rows: &[Py<Diagnostic>],
 ) -> PyResult<Bound<'py, PyList>> {
     let list = py.get_type::<PyList>().call0()?.cast_into::<PyList>()?;
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
+        crate::extract::checkpoint(py, index)?;
         list.append(row.bind(py))?;
     }
     Ok(list)
@@ -191,11 +193,13 @@ impl ImportReport {
         let has_warnings = report.has_warnings();
         let has_errors = report.has_errors();
         let diagnostics = diagnostics(py, report.diagnostics)?;
-        let observed_assets = report
-            .observed_assets
-            .iter()
-            .map(ObservedAsset::from)
-            .collect();
+        let observed_assets = py.detach(|| {
+            report
+                .observed_assets
+                .iter()
+                .map(ObservedAsset::from)
+                .collect()
+        });
         let scene = Py::new(py, Scene::new(report.scene, limits, Vec::new()))?;
         Ok(Self {
             scene,

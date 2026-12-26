@@ -6,7 +6,7 @@ use baozi_eval::{
     audit::{AuditConfig, AuditSeverity, audit_scene},
 };
 
-use crate::{
+use super::{
     assert_close, assert_finding, attach, box_corners, box_primitive, contact_audit_config, cuboid,
     has_finding, only_pair,
 };
@@ -285,7 +285,7 @@ fn quarter_millimeter_mating_gap_suppresses_the_near_gap_warning() {
     let gap = 0.00025;
     // The outer walls of these thin plates are beyond the plane band. Only
     // the opposing surfaces participate in the authored mating interface.
-    let scene = &mut crate::instanced_pair(
+    let scene = &mut super::instanced_pair(
         vec![cuboid([0.0, 0.0, -gap], [1.0, 1.0, 0.0])],
         vec![cuboid([0.25, 0.25, gap], [0.75, 0.75, 2.0 * gap])],
     );
@@ -689,7 +689,7 @@ fn f32_perturbed_vertical_skirts_preserve_positive_gap_mating_exemption() {
             }
         }
         let child_corners = box_corners([-0.043, -0.043, gap], [0.043, 0.043, gap + 0.007]);
-        let scene = crate::instanced_pair(
+        let scene = super::instanced_pair(
             vec![box_primitive(target_corners, false)],
             vec![box_primitive(child_corners, false)],
         );

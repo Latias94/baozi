@@ -149,6 +149,7 @@ dependencies = [
  "clap_complete",
  "clap_mangen",
  "ctrlc",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",
@@ -295,7 +296,6 @@ version = "0.3.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
- "quick-xml",
 ]
 
 [[package]]
@@ -464,6 +464,8 @@ dependencies = [
  "baozi-import",
  "baozi-model",
  "baozi-postprocess",
+ "base64",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

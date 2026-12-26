@@ -356,6 +356,15 @@ impl Parser<'_, '_, '_> {
         self.expect(kind, message)
     }
 
+    fn reserved_keyword(&mut self, span: TextSpan, message: &'static str) -> TextError {
+        let error = self.invalid(span, message);
+        if error.error.kind == ModelErrorKind::InvalidRecipe {
+            error.with_code("bzi.reserved_keyword")
+        } else {
+            error
+        }
+    }
+
     fn invalid(&mut self, span: TextSpan, message: &'static str) -> TextError {
         self.ledger
             .charge_memory(size_of::<crate::error::ModelError>() + message.len())

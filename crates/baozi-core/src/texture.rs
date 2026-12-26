@@ -354,8 +354,9 @@ pub struct TextureBinding {
 impl TextureBinding {
     /// Creates a binding on UV set zero with an identity transform and unit strength.
     ///
-    /// Color roles default to sRGB. Scalar maps read red, and packed metallic-roughness
-    /// maps read blue for metallic and green for roughness.
+    /// Color roles default to sRGB. Packed metallic-roughness maps read blue for metallic
+    /// and green for roughness. Scalar maps read red, except MToon `OutlineWidth` (green)
+    /// and `UvAnimationMask` (blue), matching `VRMC_materials_mtoon`.
     pub fn new(role: TextureRole, texture: TextureId) -> Self {
         let (color_interpretation, swizzle) = role.default_binding_layout();
         Self {
@@ -519,9 +520,9 @@ impl TextureRole {
             | Self::Height
             | Self::Iridescence
             | Self::IridescenceThickness
-            | Self::ShadingShift
-            | Self::UvAnimationMask
-            | Self::OutlineWidth => (Data, Swizzle::RED),
+            | Self::ShadingShift => (Data, Swizzle::RED),
+            Self::OutlineWidth => (Data, Swizzle::GREEN),
+            Self::UvAnimationMask => (Data, Swizzle::BLUE),
         }
     }
 }

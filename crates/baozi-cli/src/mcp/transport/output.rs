@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use serde_json::value::RawValue;
 
 use super::{ActiveRequests, Job, POLL, Pending, Work};
+use crate::mcp::dispatch::compact_receipt;
 use crate::mcp::protocol::{Body, INTERNAL_ERROR, Response};
 
 const MAX_BATCH_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -24,8 +25,26 @@ pub(super) fn batch_budget(input_limit: usize) -> usize {
     input_limit.clamp(MIN_BATCH_RESPONSE_BYTES, MAX_BATCH_RESPONSE_BYTES)
 }
 
-pub(super) fn fallback_size(id: Option<&RawValue>) -> usize {
-    FALLBACK_OVERHEAD.saturating_add(id.map_or(4, |raw| raw.get().len()))
+pub(super) fn fallback_size(id: Option<&RawValue>, mutation: Option<&str>) -> usize {
+    let error = FALLBACK_OVERHEAD.saturating_add(id.map_or(4, |raw| raw.get().len()));
+    let Some(key) = mutation else { return error };
+    // Measure both JSON layers, including escaped request IDs and the longest possible head.
+    let head = baozi::session::SessionHead {
+        store_instance_id: "f".repeat(64),
+        commit_seq: u64::MAX,
+        recipe_rev: Some("f".repeat(64)),
+        head_commit: Some("f".repeat(64)),
+    };
+    let response = Response::new(
+        id.map(ToOwned::to_owned),
+        compact_receipt(key, &head, false),
+    );
+    error.max(
+        serde_json::to_vec(&response)
+            .expect("compact receipt")
+            .len()
+            + 1,
+    )
 }
 
 impl Work {
@@ -52,35 +71,81 @@ impl Work {
                 .then(|| serde_json::to_vec(&response))
                 .transpose()?);
         }
-        let mut reserve = self
+        let items: Vec<_> = self
             .items
-            .iter()
-            .map(|item| fallback_size(item.id()))
-            .sum::<usize>();
+            .into_iter()
+            .map(|item| {
+                let id = item.mutation_id();
+                let reserve = item.reserve(id.as_deref());
+                (item, id, reserve)
+            })
+            .collect();
+        let mut reserve = items.iter().map(|(_, _, size)| *size).sum::<usize>();
         let mut frame = BoundedFrame {
             bytes: Vec::new(),
             limit,
         };
         frame.write_all(b"[")?;
-        for (index, item) in self.items.into_iter().enumerate() {
+        for (index, (item, mutation, size)) in items.into_iter().enumerate() {
             if active.stopped() {
                 return Ok(None);
             }
-            reserve -= fallback_size(item.id());
+            reserve -= size;
             if index > 0 {
                 frame.write_all(b",")?;
             }
             let mut response = resolve_item(item);
-            // Reserve space for all remaining errors and the closing bracket.
+            // Reserve space for all remaining compact replies and the closing bracket.
             let start = frame.bytes.len();
             frame.limit = limit - reserve - 1;
-            if let Err(error) = serde_json::to_writer(&mut frame, &response) {
+            while let Err(error) = serde_json::to_writer(&mut frame, &response) {
                 if error.io_error_kind() != Some(io::ErrorKind::FileTooLarge) {
                     return Err(error.into());
                 }
                 frame.bytes.truncate(start);
+                if let Body::Result {
+                    result,
+                    committed_head,
+                } = &mut response.body
+                {
+                    if let Some(content) = result
+                        .get_mut("content")
+                        .and_then(serde_json::Value::as_array_mut)
+                        && content.len() > 1
+                    {
+                        let stripped = content.len() - 1;
+                        content.truncate(1);
+                        if let Some(text_val) = content[0].get_mut("text")
+                            && let Some(raw) = text_val.as_str()
+                            && let Ok(mut meta) = serde_json::from_str::<serde_json::Value>(raw)
+                            && meta.is_object()
+                        {
+                            let prev_omitted = meta
+                                .get("inline_images")
+                                .and_then(|v| v.get("omitted"))
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0);
+                            meta["inline_images"] = serde_json::json!({
+                                "truncated": true,
+                                "attached": 0,
+                                "omitted": prev_omitted.saturating_add(stripped as u64),
+                            });
+                            if let Ok(updated) = serde_json::to_string(&meta) {
+                                *text_val = serde_json::Value::String(updated);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(head) = committed_head.take()
+                        && let Some(id) = mutation.as_deref()
+                    {
+                        response.body = compact_receipt(id, &head, result["isError"] == true);
+                        continue;
+                    }
+                }
                 response.body = Body::error(INTERNAL_ERROR, BATCH_LIMIT_MESSAGE);
                 serde_json::to_writer(&mut frame, &response)?;
+                break;
             }
             frame.limit = limit;
         }

@@ -81,8 +81,8 @@ impl NativeSource {
     pub(super) fn snapshot(
         &self,
         path: &AssetPath,
-        limit: usize,
         cancellation: &CancellationToken,
+        reserve: impl FnOnce(usize) -> Result<(), IoError>,
     ) -> Result<Option<SharedBytes>, IoError> {
         let path = self.root.join(path.as_str());
         let Some(before) = self.grant.metadata(&path).map_err(path_error)? else {
@@ -102,17 +102,7 @@ impl NativeSource {
             return Err(IoError::OutsideRoot);
         }
         let length = opened.len();
-        let check_length = |actual| {
-            if actual > limit as u64 {
-                return Err(IoError::LimitExceeded {
-                    resource: "remaining asset bytes",
-                    actual,
-                    maximum: limit as u64,
-                });
-            }
-            Ok(())
-        };
-        check_length(length)?;
+        reserve(usize::try_from(length).map_err(io::Error::other)?)?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(length as usize)
@@ -128,7 +118,6 @@ impl NativeSource {
                 break;
             }
             let actual = bytes.len() as u64 + count as u64;
-            check_length(actual)?;
             if actual > length {
                 return Err(io::Error::other("asset grew while capturing snapshot").into());
             }

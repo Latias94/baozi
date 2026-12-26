@@ -7,12 +7,13 @@ mod expressions;
 use std::{collections::BTreeMap, mem::size_of};
 
 use baozi_core::{MetadataMap, MetadataValue, NodeId};
-use baozi_import::{ImportError, ImportMode};
+use baozi_import::ImportError;
 use serde::Deserialize;
 
 use super::{
     Reader, VrmAvatar, VrmFirstPerson, VrmHumanBone, VrmHumanoid, VrmLookAt, VrmLookAtKind,
-    VrmLookAtRange, VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta, check_spec_version,
+    VrmLookAtRange, VrmMeshAnnotation, VrmMeshAnnotationKind, VrmMeta, VrmV1ProfileIssue,
+    check_spec_version,
     value::{
         PayloadScratch, RawEntries, named_entries, optional_finite_array, optional_finite_f32,
         optional_look_at_input_max_f32, remove_keys, take_object,
@@ -31,11 +32,6 @@ pub(super) fn read(
         return Ok((None, None));
     };
     check_spec_version(NAME, &raw.spec_version)?;
-    if reader.ctx.mode() == ImportMode::Strict && (raw.meta.is_none() || raw.humanoid.is_none()) {
-        return Err(ImportError::invalid_data(
-            "VRMC_vrm requires meta and humanoid",
-        ));
-    }
     let thumbnail = raw
         .meta
         .as_ref()
@@ -95,6 +91,26 @@ pub(super) fn read(
     );
     scratch.retain_metadata(&metadata, reader.ctx)?;
     avatar.metadata = metadata;
+    for issue in avatar.v1_profile_issues() {
+        let code = match issue {
+            VrmV1ProfileIssue::UnsupportedSpecVersion(_)
+            | VrmV1ProfileIssue::DuplicateHumanoidBoneNode(_) => continue,
+            VrmV1ProfileIssue::MissingMeta | VrmV1ProfileIssue::MissingHumanoid => {
+                "vrm.avatar_profile"
+            }
+            VrmV1ProfileIssue::MissingMetaName
+            | VrmV1ProfileIssue::InvalidMetaAuthors
+            | VrmV1ProfileIssue::MissingMetaLicenseUrl
+            | VrmV1ProfileIssue::UnsupportedMetaLicenseUrl(_)
+            | VrmV1ProfileIssue::InvalidMetaAvatarPermission(_)
+            | VrmV1ProfileIssue::InvalidMetaCommercialUsage(_)
+            | VrmV1ProfileIssue::InvalidMetaCreditNotation(_)
+            | VrmV1ProfileIssue::InvalidMetaModification(_) => "vrm.avatar_meta",
+            VrmV1ProfileIssue::MissingRequiredHumanoidBones(_) => "vrm.avatar_humanoid",
+            _ => "vrm.avatar_profile",
+        };
+        reader.recover(code, issue.to_string())?;
+    }
     Ok((Some(avatar), thumbnail))
 }
 

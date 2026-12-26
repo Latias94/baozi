@@ -166,11 +166,18 @@ fn spring_bone_rejects_invalid_ranges_shapes_and_links() {
 #[test]
 fn vrm_rejects_out_of_range_source_references() {
     let mut document = avatar_document();
-    document["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]["hips"]["node"] = json!(5);
+    let out_of_range = document["nodes"].as_array().unwrap().len();
+    document["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]["hips"]["node"] =
+        json!(out_of_range);
     let error = importer()
         .read_bytes("avatar.gltf", &serde_json::to_vec(&document).unwrap())
         .unwrap_err();
-    assert!(error.to_string().contains("VRM node index 5"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("VRM node index {out_of_range}")),
+        "{error}"
+    );
 }
 
 #[test]
@@ -205,12 +212,16 @@ fn structured_vrm_metadata_uses_the_shared_decode_budget() {
     control.resize(expanded.len(), b' ');
 
     let maximum = expanded.len() as u64 + 4096;
-    let limited =
-        importer().with_limits(baozi_import::ImportLimits::default().with_max_total_bytes(maximum));
+    let limited = importer()
+        .with_mode(ImportMode::Lenient)
+        .with_limits(baozi_import::ImportLimits::default().with_max_total_bytes(maximum));
     let scene = limited.read_bytes("avatar.gltf", &control).unwrap().scene;
     let avatar = scene.vrm.unwrap().avatar.unwrap();
     assert!(avatar.metadata.contains_key("extras"));
-    importer().read_bytes("avatar.gltf", &expanded).unwrap();
+    importer()
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("avatar.gltf", &expanded)
+        .unwrap();
 
     let error = limited.read_bytes("avatar.gltf", &expanded).unwrap_err();
     assert!(matches!(
@@ -235,15 +246,144 @@ fn strict_avatar_requires_the_profile_sections() {
             .read_bytes("avatar.vrm", &glb(&document))
             .unwrap_err();
         assert!(
-            error.to_string().contains("requires meta and humanoid"),
+            error.to_string().contains(&format!("requires {field}")),
             "{error}"
         );
-        let scene = importer()
+        let report = importer()
             .with_mode(ImportMode::Lenient)
             .read_bytes("avatar.vrm", &glb(&document))
+            .unwrap();
+        assert!(report.scene.vrm.as_deref().unwrap().avatar.is_some());
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "vrm.avatar_profile")
+        );
+    }
+}
+
+#[test]
+fn strict_avatar_enforces_meta_fields_license_url_and_enums() {
+    for (label, mutate, expected_snippet) in [
+        (
+            "empty name",
+            (|meta: &mut Value| meta["name"] = json!("")) as fn(&mut Value),
+            "meta.name",
+        ),
+        (
+            "missing name",
+            |meta: &mut Value| {
+                meta.as_object_mut().unwrap().remove("name");
+            },
+            "meta.name",
+        ),
+        (
+            "empty authors array",
+            |meta: &mut Value| meta["authors"] = json!([]),
+            "meta.authors",
+        ),
+        (
+            "blank author entry",
+            |meta: &mut Value| meta["authors"] = json!([""]),
+            "meta.authors",
+        ),
+        (
+            "missing licenseUrl",
+            |meta: &mut Value| {
+                meta.as_object_mut().unwrap().remove("licenseUrl");
+            },
+            "meta.licenseUrl",
+        ),
+        (
+            "non-V1 licenseUrl",
+            |meta: &mut Value| meta["licenseUrl"] = json!("https://example.invalid/"),
+            "https://vrm.dev/licenses/1.0/",
+        ),
+        (
+            "invalid avatarPermission",
+            |meta: &mut Value| meta["avatarPermission"] = json!("anyone"),
+            "meta.avatarPermission",
+        ),
+        (
+            "invalid commercialUsage",
+            |meta: &mut Value| meta["commercialUsage"] = json!("free"),
+            "meta.commercialUsage",
+        ),
+        (
+            "invalid creditNotation",
+            |meta: &mut Value| meta["creditNotation"] = json!("optional"),
+            "meta.creditNotation",
+        ),
+        (
+            "invalid modification",
+            |meta: &mut Value| meta["modification"] = json!("anything"),
+            "meta.modification",
+        ),
+    ] {
+        let mut document = avatar_document();
+        mutate(&mut document["extensions"]["VRMC_vrm"]["meta"]);
+        let bytes = glb(&document);
+        let err = importer().read_bytes("avatar.vrm", &bytes).unwrap_err();
+        assert!(err.to_string().contains(expected_snippet), "{label}: {err}");
+        let lenient = importer()
+            .with_mode(ImportMode::Lenient)
+            .read_bytes("avatar.vrm", &bytes)
+            .unwrap();
+        assert!(
+            lenient
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "vrm.avatar_meta"),
+            "{label}: {:?}",
+            lenient.diagnostics
+        );
+        assert!(lenient.scene.vrm.as_deref().unwrap().avatar.is_some());
+        lenient.scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn strict_avatar_requires_all_15_humanoid_bones() {
+    for missing_bone in ["spine", "leftHand", "rightFoot"] {
+        let mut document = avatar_document();
+        document["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]
+            .as_object_mut()
             .unwrap()
-            .scene;
-        assert!(scene.vrm.as_deref().unwrap().avatar.is_some());
+            .remove(missing_bone);
+        let bytes = glb(&document);
+        let err = importer().read_bytes("avatar.vrm", &bytes).unwrap_err();
+        assert!(
+            err.to_string().contains(missing_bone),
+            "missing {missing_bone}: {err}"
+        );
+        let lenient = importer()
+            .with_mode(ImportMode::Lenient)
+            .read_bytes("avatar.vrm", &bytes)
+            .unwrap();
+        assert!(
+            lenient
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "vrm.avatar_humanoid"),
+            "missing {missing_bone}: {:?}",
+            lenient.diagnostics
+        );
+        let bones = &lenient
+            .scene
+            .vrm
+            .as_deref()
+            .unwrap()
+            .avatar
+            .as_ref()
+            .unwrap()
+            .humanoid
+            .as_ref()
+            .unwrap()
+            .human_bones;
+        assert_eq!(bones.len(), 14);
+        assert!(!bones.contains_key(missing_bone));
+        lenient.scene.validate().unwrap();
     }
 }
 

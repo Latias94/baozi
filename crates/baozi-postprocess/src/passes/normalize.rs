@@ -328,7 +328,14 @@ fn next_instance_id(scene: &Scene, offset: usize) -> Result<MeshInstanceId, Post
 struct BakeEdits {
     meshes: BakedMeshes,
     instances: Vec<InstanceEdit>,
-    additions: Vec<MeshInstance>,
+    additions: Vec<AddedInstance>,
+}
+
+struct AddedInstance {
+    mesh: MeshId,
+    node: NodeId,
+    source_instance: Option<usize>,
+    collision_role: baozi_core::GeometryRoleFlags,
 }
 
 enum InstanceEdit {
@@ -389,14 +396,19 @@ fn bake_geometry(
         }
         for (placement, world) in placements().enumerate() {
             checkpoint(Some(ctx), placement)?;
-            let variant = edits.stage_mesh(scene, instance.mesh, world, ctx)?;
+            let variant = edits.stage_mesh(instance.mesh, world, ctx)?;
             if placement == 0 {
                 edits.instances.push(InstanceEdit::Original(Some(variant)));
             } else {
-                let mut duplicate = MeshInstance::new(instance.mesh, root_id);
-                duplicate.metadata = instance.metadata.clone();
-                duplicate.collision_role = instance.collision_role;
-                edits.add_instance(duplicate, Some(variant))?;
+                edits.add_instance(
+                    AddedInstance {
+                        mesh: instance.mesh,
+                        node: root_id,
+                        source_instance: Some(index),
+                        collision_role: instance.collision_role,
+                    },
+                    Some(variant),
+                )?;
             }
         }
     }
@@ -408,9 +420,17 @@ fn bake_geometry(
         {
             None
         } else {
-            Some(edits.stage_mesh(scene, mesh, fit, ctx)?)
+            Some(edits.stage_mesh(mesh, fit, ctx)?)
         };
-        edits.add_instance(MeshInstance::new(mesh, root_id), variant)?;
+        edits.add_instance(
+            AddedInstance {
+                mesh,
+                node: root_id,
+                source_instance: None,
+                collision_role: baozi_core::GeometryRoleFlags::VISUAL,
+            },
+            variant,
+        )?;
     }
     edits.commit(scene, root, root_id, ctx)
 }
@@ -431,7 +451,7 @@ fn placements_preserve_lengths(
 impl BakeEdits {
     fn add_instance(
         &mut self,
-        instance: MeshInstance,
+        instance: AddedInstance,
         variant: Option<usize>,
     ) -> Result<(), PostProcessError> {
         self.instances.try_reserve(1)?;
@@ -443,26 +463,57 @@ impl BakeEdits {
 
     fn stage_mesh(
         &mut self,
-        scene: &Scene,
         mesh: MeshId,
         world: Mat4,
         ctx: &PassContext<'_>,
     ) -> Result<usize, PostProcessError> {
-        self.meshes
-            .stage(mesh, &scene[mesh], world, true, ctx)?
-            .ok_or_else(|| {
-                PostProcessError::invalid("normalized mesh transform is not finite and affine")
-            })
+        self.meshes.stage(mesh, world, true, ctx)?.ok_or_else(|| {
+            PostProcessError::invalid("normalized mesh transform is not finite and affine")
+        })
     }
 
     fn commit(
-        mut self,
+        self,
         scene: &mut Scene,
         mut root: Node,
         root_id: NodeId,
         ctx: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        let mesh_ids = self.meshes.prepare_ids(scene, ctx)?;
+        let mut extra_memory = 0_usize;
+        if ctx.budget().max_memory_bytes != usize::MAX {
+            let mut cached_meta: Vec<Option<usize>> = vec![None; scene.mesh_instances.len()];
+            for (index, addition) in self.additions.iter().enumerate() {
+                checkpoint(Some(ctx), index)?;
+                extra_memory = extra_memory
+                    .checked_add(size_of::<MeshInstance>())
+                    .ok_or_else(|| {
+                        crate::PostProcessErrorKind::LimitExceeded(
+                            "mesh baking memory budget exceeded".into(),
+                        )
+                    })?;
+                if let Some(src) = addition.source_instance {
+                    let meta_bytes = match cached_meta[src] {
+                        Some(bytes) => bytes,
+                        None => {
+                            let bytes = super::clone_bytes::metadata(
+                                &scene.mesh_instances[src].metadata,
+                                &|| ctx.check_cancelled(),
+                            )?;
+                            cached_meta[src] = Some(bytes);
+                            bytes
+                        }
+                    };
+                    extra_memory = extra_memory.checked_add(meta_bytes).ok_or_else(|| {
+                        crate::PostProcessErrorKind::LimitExceeded(
+                            "mesh baking memory budget exceeded".into(),
+                        )
+                    })?;
+                }
+            }
+        }
+        let meshes = self
+            .meshes
+            .prepare_with_extra_memory(scene, extra_memory, ctx)?;
         let mut instances = reserved(self.instances.len())?;
         let mut retained_ids = reserved(scene.mesh_instances.len())?;
         let mut baked_root = Node::new();
@@ -511,8 +562,19 @@ impl BakeEdits {
                 remapped.is_some()
             });
         }
-        let mut originals = std::mem::take(&mut scene.mesh_instances).into_iter();
-        let mut additions = self.additions.into_iter();
+        let old_instances = std::mem::take(&mut scene.mesh_instances);
+        let mut materialized = reserved(self.additions.len())?;
+        for (index, addition) in self.additions.into_iter().enumerate() {
+            checkpoint(Some(ctx), index)?;
+            let mut instance = MeshInstance::new(addition.mesh, addition.node);
+            instance.collision_role = addition.collision_role;
+            if let Some(src) = addition.source_instance {
+                instance.metadata = old_instances[src].metadata.clone();
+            }
+            materialized.push(instance);
+        }
+        let mut originals = old_instances.into_iter();
+        let mut additions = materialized.into_iter();
         for edit in self.instances {
             let (instance, variant) = match edit {
                 InstanceEdit::Original(variant) => (originals.next(), variant),
@@ -521,13 +583,13 @@ impl BakeEdits {
             let mut instance = instance.expect("staged placement has an instance");
             if let Some(variant) = variant {
                 instance.node = baked_id;
-                instance.mesh = mesh_ids[variant];
+                instance.mesh = meshes.ids[variant];
                 instance.instance_transforms = None;
             }
             instances.push(instance);
         }
         scene.mesh_instances = instances;
-        self.meshes.commit(scene, &mesh_ids, ctx);
+        meshes.commit(scene, ctx);
         wrap_roots(scene, root, roots);
         if baked_id != root_id {
             scene.nodes.push(baked_root);

@@ -11,7 +11,7 @@ use baozi_eval::{
 
 use super::mating::{horizontal_pair, mating_config, mating_patch};
 use super::preview::{AMBER, assert_color, render_contact};
-use crate::{
+use super::{
     analyze, assert_close, assert_finding, assert_only_disjoint, attach, contact_audit_config,
     cuboid, has_finding, instanced_pair, only_pair, sample_end, sample_translation, tetrahedron,
     translated_node, translation,

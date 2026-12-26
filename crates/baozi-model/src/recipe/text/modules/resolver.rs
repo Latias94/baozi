@@ -24,6 +24,27 @@ pub trait ModuleResolver {
             Ok(source)
         }
     }
+
+    /// Loads a canonical module ID with a byte limit while preserving structured
+    /// errors such as `BudgetExceeded`, `Cancelled`, and `DeadlineExceeded`.
+    fn load_bounded_error(
+        &mut self,
+        canonical_id: &str,
+        max_bytes: usize,
+    ) -> Result<String, crate::error::ModelError> {
+        let source = self
+            .load_bounded(canonical_id, max_bytes)
+            .map_err(|error| {
+                crate::error::ModelError::new(crate::error::ModelErrorKind::InvalidRecipe, error)
+            })?;
+        if source.len() > max_bytes {
+            return Err(crate::error::ModelError::new(
+                crate::error::ModelErrorKind::BudgetExceeded,
+                "module exceeds the remaining BZI source byte budget",
+            ));
+        }
+        Ok(source)
+    }
 }
 
 /// Resolves the embedded `std/fasteners`, `std/humanoid`, and `std/profiles` sources without I/O.
@@ -133,17 +154,28 @@ impl FsModuleResolver {
         Ok(path)
     }
 
-    fn read(&self, id: &str, max_bytes: usize) -> Result<String, String> {
-        let path = self.canonical_path(id)?;
-        let file = File::open(path).map_err(|error| error.to_string())?;
+    fn read_checked(&self, id: &str, max_bytes: usize) -> Result<String, crate::error::ModelError> {
+        let invalid = |error: String| {
+            crate::error::ModelError::new(crate::error::ModelErrorKind::InvalidRecipe, error)
+        };
+        let path = self.canonical_path(id).map_err(invalid)?;
+        let file = File::open(path).map_err(|error| invalid(error.to_string()))?;
         let mut source = String::new();
         file.take((max_bytes as u64).saturating_add(1))
             .read_to_string(&mut source)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| invalid(error.to_string()))?;
         if source.len() > max_bytes {
-            return Err("module exceeds the remaining BZI source byte budget".into());
+            return Err(crate::error::ModelError::new(
+                crate::error::ModelErrorKind::BudgetExceeded,
+                "module exceeds the remaining BZI source byte budget",
+            ));
         }
         Ok(source)
+    }
+
+    fn read(&self, id: &str, max_bytes: usize) -> Result<String, String> {
+        self.read_checked(id, max_bytes)
+            .map_err(|error| error.message)
     }
 }
 
@@ -155,6 +187,14 @@ impl ModuleResolver for FsModuleResolver {
     fn load_bounded(&mut self, canonical_id: &str, max_bytes: usize) -> Result<String, String> {
         self.read(canonical_id, max_bytes)
     }
+
+    fn load_bounded_error(
+        &mut self,
+        canonical_id: &str,
+        max_bytes: usize,
+    ) -> Result<String, crate::error::ModelError> {
+        self.read_checked(canonical_id, max_bytes)
+    }
 }
 
 impl SourceResolver for FsModuleResolver {
@@ -163,14 +203,15 @@ impl SourceResolver for FsModuleResolver {
     }
 
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, crate::error::ModelError> {
-        self.read(
-            logical_ref,
-            crate::budget::ModelBudget::default().max_recipe_bytes,
-        )
-        .map(Some)
-        .map_err(|error| {
-            crate::error::ModelError::new(crate::error::ModelErrorKind::InvalidRecipe, error)
-        })
+        self.resolve_bounded(logical_ref, ModelBudget::default().max_recipe_bytes)
+    }
+
+    fn resolve_bounded(
+        &self,
+        logical_ref: &str,
+        max_bytes: usize,
+    ) -> Result<Option<String>, crate::error::ModelError> {
+        self.read_checked(logical_ref, max_bytes).map(Some)
     }
 }
 
@@ -180,9 +221,26 @@ pub(in crate::recipe::text) struct LegacyResolver<'a>(
 
 impl ModuleResolver for LegacyResolver<'_> {
     fn load(&mut self, canonical_id: &str) -> Result<String, String> {
+        self.load_bounded(canonical_id, ModelBudget::default().max_recipe_bytes)
+    }
+
+    fn load_bounded(&mut self, canonical_id: &str, max_bytes: usize) -> Result<String, String> {
+        self.load_bounded_error(canonical_id, max_bytes)
+            .map_err(|error| error.message)
+    }
+
+    fn load_bounded_error(
+        &mut self,
+        canonical_id: &str,
+        max_bytes: usize,
+    ) -> Result<String, crate::error::ModelError> {
         self.0
-            .resolve(canonical_id)
-            .map_err(|error| error.message)?
-            .ok_or_else(|| "no file module provider was supplied".into())
+            .resolve_bounded(canonical_id, max_bytes)?
+            .ok_or_else(|| {
+                crate::error::ModelError::new(
+                    crate::error::ModelErrorKind::InvalidRecipe,
+                    "no file module provider was supplied",
+                )
+            })
     }
 }

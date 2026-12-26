@@ -18,7 +18,7 @@ all-features = true
 
 [features]
 default = []
-fs = ["baozi-import/fs"]
+fs = ["baozi-import/fs", "dep:same-file"]
 
 [dependencies]
 baozi-core.workspace = true
@@ -27,11 +27,15 @@ baozi-eval = { workspace = true, features = ["serde"] }
 baozi-import.workspace = true
 baozi-postprocess.workspace = true
 baozi-export.workspace = true
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = { version = "0.11", default-features = false }
+sha2.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+same-file = { workspace = true, optional = true }
 
 [dev-dependencies]
 baozi-export = { workspace = true, features = ["format-urdf", "format-mjcf"] }
-tempfile = "3"
+tempfile.workspace = true

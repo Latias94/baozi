@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 use std::sync::Arc;
@@ -20,11 +19,10 @@ use baozi::model::{
 use baozi::{ImportLimits, Scene as CoreScene};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{
-    PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMapping, PySlice, PyString, PyTuple,
-};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString, PyTuple};
 
 use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption, MatingSource};
+use crate::extract::{self, bounded_utf8_bytes};
 use crate::{control::CancellationToken, error, options::limit_value, scene::Scene};
 
 /// A compiled scene and its recipe identity, diagnostics, and resource usage.
@@ -67,7 +65,11 @@ impl CompiledModel {
         let diagnostics = built
             .diagnostics
             .into_iter()
-            .map(|row| Py::new(py, ModelDiagnostic::from(row)))
+            .enumerate()
+            .map(|(index, row)| {
+                extract::checkpoint(py, index)?;
+                Py::new(py, ModelDiagnostic::from(row))
+            })
             .collect::<PyResult<_>>()?;
         Ok(Self {
             scene: Py::new(
@@ -93,17 +95,22 @@ impl CompiledModel {
     }
 
     #[getter]
-    fn diagnostics(&self, py: Python<'_>) -> Vec<Py<ModelDiagnostic>> {
+    fn diagnostics(&self, py: Python<'_>) -> PyResult<Vec<Py<ModelDiagnostic>>> {
         self.diagnostics
             .iter()
-            .map(|row| row.clone_ref(py))
+            .enumerate()
+            .map(|(index, row)| {
+                extract::checkpoint(py, index)?;
+                Ok(row.clone_ref(py))
+            })
             .collect()
     }
 
     #[getter]
     fn sockets<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let sockets = PyDict::new(py);
-        for (name, socket) in &self.sockets {
+        for (index, (name, socket)) in self.sockets.iter().enumerate() {
+            extract::checkpoint(py, index)?;
             let frame = PyDict::new(py);
             frame.set_item("origin", socket.origin)?;
             frame.set_item("up", socket.up)?;
@@ -251,9 +258,9 @@ impl From<baozi::model::ModelDiagnostic> for ModelDiagnostic {
 fn model_budget(config: Option<&Bound<'_, PyDict>>) -> PyResult<ModelBudget> {
     let mut budget = ModelBudget::default();
     if let Some(config) = config {
-        for (key, value) in config.copy()?.iter() {
-            let key = key.extract::<Cow<'_, str>>()?;
-            match key.as_ref() {
+        for pair in extract::options(config)? {
+            let (key, value) = pair?;
+            match key.as_str() {
                 "max_recipe_bytes" => budget.max_recipe_bytes = limit_value(&key, &value)?,
                 "max_nodes" => budget.max_nodes = limit_value(&key, &value)?,
                 "max_depth" => budget.max_depth = limit_value(&key, &value)?,
@@ -300,79 +307,6 @@ fn bounded_recipe_bytes<'py>(
     })
 }
 
-fn bounded_utf8_bytes<'py>(
-    source: &Bound<'py, PyString>,
-    limit: usize,
-    memory_limit: usize,
-) -> PyResult<Result<Bound<'py, PyBytes>, usize>> {
-    let code_points = source.code_point_len()?;
-    // The core parser bills the encoded input buffer. Borrow immutable Python
-    // bytes directly to avoid the extra Rust copy made by abi3-py39 to_cow().
-    if code_points <= limit / 4 {
-        return source.encode_utf8().map(Ok);
-    }
-    let size = match bounded_utf8_size(source, code_points, limit)? {
-        Ok(size) => size,
-        Err(bytes) => return Ok(Err(bytes)),
-    };
-
-    // CPython can reserve four bytes per code point when encoding a mixed-width
-    // string. Fill the exact-sized buffer by slices after the length check.
-    let chunk_size = utf8_chunk_size(limit.min(memory_limit - size));
-    PyBytes::new_with(source.py(), size, |mut output| {
-        for chunk in utf8_chunks(source, code_points, chunk_size)? {
-            let (encoded, _) = chunk?;
-            let bytes = encoded.as_bytes();
-            let (head, tail) = output.split_at_mut(bytes.len());
-            head.copy_from_slice(bytes);
-            output = tail;
-        }
-        Ok(())
-    })
-    .map(Ok)
-}
-
-fn bounded_utf8_size(
-    source: &Bound<'_, PyString>,
-    code_points: usize,
-    limit: usize,
-) -> PyResult<Result<usize, usize>> {
-    // Each unscanned code point contributes at least one UTF-8 byte.
-    let mut size = code_points;
-    if size > limit {
-        return Ok(Err(size));
-    }
-    for chunk in utf8_chunks(source, code_points, utf8_chunk_size(limit))? {
-        let (encoded, points) = chunk?;
-        size = size.saturating_add(encoded.as_bytes().len() - points);
-        if size > limit {
-            return Ok(Err(size));
-        }
-    }
-    Ok(Ok(size))
-}
-
-fn utf8_chunk_size(bytes: usize) -> usize {
-    // A slice and its UTF-8 encoding can each use four bytes per code point.
-    (bytes / 8).clamp(1, 16_384)
-}
-
-fn utf8_chunks<'a, 'py>(
-    source: &'a Bound<'py, PyString>,
-    code_points: usize,
-    chunk_size: usize,
-) -> PyResult<impl Iterator<Item = PyResult<(Bound<'py, PyBytes>, usize)>> + 'a> {
-    let py = source.py();
-    let get_slice = py.get_type::<PyString>().getattr("__getitem__")?;
-    let slice_type = py.get_type::<PySlice>();
-    Ok((0..code_points).step_by(chunk_size).map(move |start| {
-        let end = start.saturating_add(chunk_size).min(code_points);
-        let slice = slice_type.call1((start, end, 1))?;
-        let chunk = get_slice.call1((source, slice))?.cast_into::<PyString>()?;
-        Ok((chunk.encode_utf8()?, end - start))
-    }))
-}
-
 /// Checks the cumulative work of one Python recipe encoder.
 #[pyfunction]
 #[pyo3(signature = (nodes, placements, recipe_bytes=0, *, budget=None, placement_depth=0))]
@@ -404,13 +338,14 @@ fn param_values(
     // Bound Python-to-Rust copies before passing the map to the template resolver.
     let mut remaining = limits.max_override_bytes;
     let limit_error = || override_budget_error(params.py());
-    for key in params.as_any().try_iter()? {
-        if overrides.len() >= limits.max_params {
+    for (index, key) in params.as_any().try_iter()?.enumerate() {
+        extract::checkpoint(params.py(), index)?;
+        if index >= limits.max_params {
             return Err(limit_error());
         }
-        let key = key?;
-        let value = params.get_item(&key)?;
-        let key = override_text(key.cast::<PyString>()?, &mut remaining)?;
+        let item = key?;
+        let key = override_text(item.cast::<PyString>()?, &mut remaining)?;
+        let value = params.get_item(&item)?;
         let (value, bytes) = if value.is_instance_of::<PyBool>() {
             (ParamValue::Bool(value.extract()?), 1)
         } else if value.is_instance_of::<PyInt>() {
@@ -452,13 +387,7 @@ fn override_budget_error(py: Python<'_>) -> PyErr {
 }
 
 fn override_text(text: &Bound<'_, PyString>, remaining: &mut usize) -> PyResult<String> {
-    let code_points = text.code_point_len()?;
-    if code_points > *remaining / 4 && bounded_utf8_size(text, code_points, *remaining)?.is_err() {
-        return Err(override_budget_error(text.py()));
-    }
-    let text = text.to_cow()?;
-    *remaining -= text.len();
-    Ok(text.into_owned())
+    extract::text(text, remaining, || override_budget_error(text.py()))
 }
 
 /// Returns canonical v1 recipe JSON and its SHA-256 digest.
@@ -496,7 +425,7 @@ fn compile_recipe_json(
     normal_weighting: &str,
     check_coarse_overlap: bool,
     embed_mating_metadata: bool,
-    assets: Option<&Bound<'_, PyDict>>,
+    assets: Option<&Bound<'_, PyMapping>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> PyResult<CompiledModel> {
     compile_source(
@@ -530,7 +459,7 @@ fn compile_recipe_text(
     normal_weighting: &str,
     check_coarse_overlap: bool,
     embed_mating_metadata: bool,
-    assets: Option<&Bound<'_, PyDict>>,
+    assets: Option<&Bound<'_, PyMapping>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> PyResult<CompiledModel> {
     compile_source(
@@ -566,7 +495,7 @@ fn compile_source(
     normal_weighting: &str,
     check_coarse_overlap: bool,
     embed_mating_metadata: bool,
-    assets: Option<&Bound<'_, PyDict>>,
+    assets: Option<&Bound<'_, PyMapping>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> PyResult<CompiledModel> {
     let cancellation = cancellation.map(|token| token.get().0.clone());
@@ -606,7 +535,7 @@ fn compile_source(
     options.normal_weighting = normal_weighting;
     options.check_coarse_overlap = check_coarse_overlap;
     options.embed_mating_metadata = embed_mating_metadata;
-    let mut resolver = PythonAssets::new(assets)?;
+    let mut resolver = PythonAssets::new(assets, &budget)?;
     let built = py
         .detach(|| {
             control.check()?;
@@ -648,14 +577,17 @@ struct PythonAssets {
 }
 
 impl PythonAssets {
-    fn new(assets: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    fn new(assets: Option<&Bound<'_, PyMapping>>, budget: &ModelBudget) -> PyResult<Self> {
         let mut resolver = Self::default();
         if let Some(assets) = assets {
-            for (name, scene) in assets.copy()?.iter() {
-                let scene = scene.cast::<Scene>()?;
+            let bytes = budget.max_memory_bytes.min(budget.max_recipe_bytes);
+            for pair in extract::mapping(assets, budget.max_nodes, bytes, || {
+                extract::model_limit(assets.py(), "asset names exceed the model budget")
+            })? {
+                let (name, scene) = pair?;
                 resolver
                     .pending
-                    .insert(name.extract()?, scene.get().shared_core());
+                    .insert(name, scene.cast::<Scene>()?.get().shared_core());
             }
         }
         Ok(resolver)

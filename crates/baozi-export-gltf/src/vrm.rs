@@ -58,32 +58,12 @@ pub(super) fn write(
             material_ids: &builder.resources.materials,
             material_destinations: &material_destinations,
         };
-        let has_required_meta = avatar.meta.as_ref().is_some_and(|meta| {
-            meta.name.as_deref().is_some_and(|s| !s.is_empty())
-                && !meta.authors.is_empty()
-                && meta.authors.iter().all(|a| !a.is_empty())
-                && meta.license_url.as_deref().is_some_and(|s| !s.is_empty())
-                && meta.avatar_permission.as_deref().is_none_or(|v| {
-                    matches!(
-                        v,
-                        "onlyAuthor" | "onlySeparatelyLicensedPerson" | "everyone"
-                    )
-                })
-                && meta.commercial_usage.as_deref().is_none_or(|v| {
-                    matches!(v, "personalNonProfit" | "personalProfit" | "corporation")
-                })
-                && meta
-                    .credit_notation
-                    .as_deref()
-                    .is_none_or(|v| matches!(v, "required" | "unnecessary"))
-                && meta.modification.as_deref().is_none_or(|v| {
-                    matches!(
-                        v,
-                        "prohibited" | "allowModification" | "allowModificationRedistribution"
-                    )
-                })
-        });
-        let use_extension = is_v1 && avatar.humanoid.is_some() && has_required_meta;
+        let profile_issues = if is_v1 {
+            avatar.v1_profile_issues()
+        } else {
+            Vec::new()
+        };
+        let use_extension = is_v1 && profile_issues.is_empty();
         let (payload, missing) = avatar::write(builder.ctx, avatar, &ids, !use_extension)?;
         if !is_v1 {
             detached.insert("avatar".into(), payload);
@@ -98,9 +78,16 @@ pub(super) fn write(
                 }
                 builder.root_extension(AVATAR, payload);
             } else {
+                let reasons = profile_issues
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 builder.ctx.warn_loss(
                     "gltf.vrm_avatar",
-                    "VRM avatar data could not be emitted with a complete humanoid profile",
+                    format!(
+                        "VRM 1.0 avatar profile is incomplete and cannot be emitted as VRMC_vrm: {reasons}"
+                    ),
                 )?;
                 detached.insert("avatar".into(), payload);
             }

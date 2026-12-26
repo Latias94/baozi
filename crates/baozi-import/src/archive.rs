@@ -4,7 +4,7 @@ use std::fmt;
 use std::io::{self, Cursor, Read, SeekFrom};
 use std::mem::size_of;
 use std::num::NonZeroU64;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use flate2::read::DeflateDecoder;
 use rawzip::{
@@ -28,13 +28,13 @@ use crate::{
 /// Directory listings include explicit directory records and infer directories from descendants.
 ///
 /// The backing length counts toward both the file and total byte limits. The total also
-/// includes cached decoded files and listings made with [`AssetIo::list_dir`]. When opened through
+/// includes the index, cached decoded files and listings made with [`AssetIo::list_dir`]. When opened through
 /// [`ImportContext::open_primary_zip`](crate::ImportContext::open_primary_zip), the adapter
 /// shares the import's total budget.
 pub struct ZipAssetIo {
     archive: ZipArchive<ArchiveSource>,
     index: HashMap<AssetPath, ArchiveEntry>,
-    cache: Mutex<HashMap<AssetPath, SharedBytes>>,
+    _index_bytes: crate::ByteReservation,
     budget: SharedByteBudget,
     max_entry_bytes: u64,
 }
@@ -53,7 +53,80 @@ enum ArchiveEntry {
     File {
         wayfinder: ZipArchiveEntryWayfinder,
         method: CompressionMethod,
+        cache: EntryCache,
     },
+}
+
+// A failed read returns the entry to Empty. Only readers of the same member
+// wait for verification, and the decoder never holds the state lock.
+#[derive(Default)]
+struct EntryCache {
+    state: Mutex<CacheState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+enum CacheState {
+    #[default]
+    Empty,
+    Loading,
+    Ready(SharedBytes),
+}
+
+impl EntryCache {
+    fn get_or_read(
+        &self,
+        cancellation: &CancellationToken,
+        read: impl FnOnce() -> Result<SharedBytes, IoError>,
+    ) -> Result<SharedBytes, IoError> {
+        let poisoned = |_| io::Error::other("ZIP entry cache lock poisoned");
+        let mut state = self.state.lock().map_err(poisoned)?;
+        loop {
+            check_cancelled(cancellation)?;
+            match &*state {
+                CacheState::Ready(bytes) => return Ok(bytes.clone()),
+                CacheState::Empty => break,
+                CacheState::Loading => {
+                    let (guard, _) = self
+                        .changed
+                        .wait_timeout(state, std::time::Duration::from_millis(25))
+                        .map_err(|_| io::Error::other("ZIP entry cache lock poisoned"))?;
+                    state = guard;
+                }
+            }
+        }
+        *state = CacheState::Loading;
+        drop(state);
+        let mut load = PendingRead {
+            cache: self,
+            result: CacheState::Empty,
+        };
+        let bytes = read()?;
+        load.result = CacheState::Ready(bytes.clone());
+        Ok(bytes)
+    }
+}
+
+// Wake waiters even if a caller-provided stream unwinds during the read.
+struct PendingRead<'a> {
+    cache: &'a EntryCache,
+    result: CacheState,
+}
+
+impl Drop for PendingRead<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .cache
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *state = std::mem::take(&mut self.result);
+        self.cache.changed.notify_all();
+    }
+}
+
+fn index_entry_bytes(path: &str) -> u64 {
+    (size_of::<(AssetPath, ArchiveEntry)>() + path.len()) as u64
 }
 
 struct StoredMember {
@@ -316,6 +389,7 @@ impl ZipAssetIo {
         crate::control::check_cancelled(&cancellation)?;
         let archive = archive.map_err(|(_, error)| invalid_archive(error))?;
 
+        let mut index_bytes = budget.reserve("ZIP index bytes", 0)?;
         let mut index = HashMap::new();
         let mut records = archive.entries(&mut scratch);
         loop {
@@ -354,8 +428,10 @@ impl ZipAssetIo {
                 ArchiveEntry::File {
                     wayfinder: record.wayfinder(),
                     method,
+                    cache: EntryCache::default(),
                 }
             };
+            index_bytes.reserve_more("ZIP index bytes", index_entry_bytes(path.as_str()))?;
             try_reserve_map(&mut index, 1, "ZIP index entries")?;
             match index.entry(path) {
                 Entry::Vacant(slot) => {
@@ -374,7 +450,7 @@ impl ZipAssetIo {
         Ok(Self {
             archive,
             index,
-            cache: Mutex::new(HashMap::new()),
+            _index_bytes: index_bytes,
             budget,
             max_entry_bytes: limits.max_file_bytes.min(isize::MAX as u64),
         })
@@ -385,55 +461,55 @@ impl AssetIo for ZipAssetIo {
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
         let cancellation = &self.archive.get_ref().cancellation;
         check_cancelled(cancellation)?;
-        let (wayfinder, method) = match self.index.get(path) {
-            Some(&ArchiveEntry::File { wayfinder, method }) => (wayfinder, method),
+        let (wayfinder, method, cache) = match self.index.get(path) {
+            Some(ArchiveEntry::File {
+                wayfinder,
+                method,
+                cache,
+            }) => (*wayfinder, *method, cache),
             Some(ArchiveEntry::Directory) => return Err(IoError::UnsupportedPath),
             None => return Err(io::Error::from(io::ErrorKind::NotFound).into()),
         };
-        let mut cache = self
-            .cache
-            .lock()
-            .map_err(|_| io::Error::other("ZIP cache lock poisoned"))?;
-        check_cancelled(cancellation)?;
-        if let Some(bytes) = cache.get(path) {
-            return Ok(AssetHandle::Bytes(bytes.clone()));
-        }
+        cache
+            .get_or_read(cancellation, || {
+                let declared = wayfinder.uncompressed_size_hint();
+                IoError::check_limit("ZIP entry bytes", declared, self.max_entry_bytes)?;
+                let charge = self.budget.reserve_io("ZIP total bytes", declared)?;
+                let ceiling = declared as usize;
+                let entry = self.archive.get_entry(wayfinder);
+                check_cancelled(cancellation)?;
+                let entry =
+                    entry.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if entry.compressed_data_range().1 > self.archive.directory_offset() {
+                    return Err(
+                        invalid_entry("ZIP entry data extends beyond the ZIP data area").into(),
+                    );
+                }
+                let source = entry.reader();
+                let compressed = wayfinder.compressed_size_hint();
+                let bytes = if method == CompressionMethod::STORE {
+                    if compressed != declared {
+                        return Err(invalid_entry("stored ZIP entry sizes do not match").into());
+                    }
+                    read_bounded(entry.verifying_reader(source), ceiling, cancellation)?
+                } else {
+                    let mut verified = entry.verifying_reader(DeflateDecoder::new(source));
+                    let bytes = read_bounded(&mut verified, ceiling, cancellation)?;
+                    if verified.into_inner().total_in() != compressed {
+                        return Err(invalid_entry(
+                            "deflated ZIP entry did not consume its compressed data",
+                        )
+                        .into());
+                    }
+                    bytes
+                };
 
-        let declared = wayfinder.uncompressed_size_hint();
-        IoError::check_limit("ZIP entry bytes", declared, self.max_entry_bytes)?;
-        let charge = self.budget.reserve_io("ZIP total bytes", declared)?;
-        let ceiling = declared as usize;
-        let entry = self.archive.get_entry(wayfinder);
-        check_cancelled(cancellation)?;
-        let entry = entry.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if entry.compressed_data_range().1 > self.archive.directory_offset() {
-            return Err(invalid_entry("ZIP entry data extends beyond the ZIP data area").into());
-        }
-        let source = entry.reader();
-        let compressed = wayfinder.compressed_size_hint();
-        let bytes = if method == CompressionMethod::STORE {
-            if compressed != declared {
-                return Err(invalid_entry("stored ZIP entry sizes do not match").into());
-            }
-            read_bounded(entry.verifying_reader(source), ceiling, cancellation)?
-        } else {
-            let mut verified = entry.verifying_reader(DeflateDecoder::new(source));
-            let bytes = read_bounded(&mut verified, ceiling, cancellation)?;
-            if verified.into_inner().total_in() != compressed {
-                return Err(invalid_entry(
-                    "deflated ZIP entry did not consume its compressed data",
-                )
-                .into());
-            }
-            bytes
-        };
-
-        cache.try_reserve(1).map_err(io::Error::other)?;
-        let bytes: SharedBytes = bytes.into();
-        check_cancelled(cancellation)?;
-        cache.insert(path.clone(), bytes.clone());
-        charge.commit();
-        Ok(AssetHandle::Bytes(bytes))
+                let bytes: SharedBytes = bytes.into();
+                check_cancelled(cancellation)?;
+                charge.commit();
+                Ok(bytes)
+            })
+            .map(AssetHandle::Bytes)
     }
 
     fn exists(&self, path: &AssetPath) -> bool {
@@ -846,7 +922,10 @@ mod tests {
         )
         .unwrap();
         let occupied = budget
-            .reserve("decoder scratch", limits.max_total_bytes - backing_len)
+            .reserve(
+                "decoder scratch",
+                limits.max_total_bytes - backing_len - index_entry_bytes("root.usda"),
+            )
             .unwrap();
         let error = archive.aligned_stored_root(ALIGNMENT).unwrap_err();
         assert!(matches!(
@@ -858,14 +937,15 @@ mod tests {
             archive.aligned_stored_root(ALIGNMENT).unwrap().as_str(),
             "root.usda"
         );
-        assert_eq!(budget.used(), backing_len);
+        assert_eq!(budget.used(), backing_len + index_entry_bytes("root.usda"));
     }
 
     #[test]
     fn shared_budget_charges_a_verified_entry_once_after_backing_admission() {
         let backing = zip(&[], &[("side.bin", b"data", CompressionMethod::STORE)]);
         let backing_len = backing.len() as u64;
-        let limits = ImportLimits::default().with_max_total_bytes(backing_len + 4);
+        let indexed = backing_len + index_entry_bytes("side.bin");
+        let limits = ImportLimits::default().with_max_total_bytes(indexed + 4);
         let budget = SharedByteBudget::new(limits.max_total_bytes);
         budget
             .reserve("archive backing", backing_len)
@@ -882,13 +962,55 @@ mod tests {
         let scratch = budget.reserve("decoder scratch", 1).unwrap();
         assert!(matches!(archive.open(&path), Err(IoError::LimitExceeded {
             resource: "ZIP total bytes", maximum, actual,
-        }) if maximum == backing_len + 4 && actual == backing_len + 5));
+        }) if maximum == indexed + 4 && actual == indexed + 5));
         drop(scratch);
 
         let bytes = open_bytes(&archive, &path);
         assert_eq!(bytes.as_ref(), b"data");
         assert!(SharedBytes::ptr_eq(&bytes, &open_bytes(&archive, &path)));
         assert_eq!(budget.used(), limits.max_total_bytes);
+    }
+
+    #[test]
+    fn index_lifetime_and_concurrent_deflate_share_one_charge() {
+        let payload = vec![42; 64 * 1024];
+        let backing = zip(&[], &[("part", &payload, CompressionMethod::DEFLATE)]);
+        let index = (size_of::<(AssetPath, ArchiveEntry)>() + "part".len()) as u64;
+        let base = backing.len() as u64;
+        let limits = ImportLimits::default().with_max_total_bytes(base + index - 1);
+        let error = ZipAssetIo::from_bytes(backing.clone(), &limits).unwrap_err();
+        assert!(
+            matches!(error.kind(),ImportErrorKind::LimitExceeded {resource:"ZIP index bytes",actual,maximum} if *actual == base+index && *maximum == base+index-1)
+        );
+        let total = base + index + payload.len() as u64;
+        let archive = ZipAssetIo::from_bytes(backing, &limits.with_max_total_bytes(total)).unwrap();
+        let budget = archive.budget.clone();
+        assert_eq!(budget.used(), base + index);
+        let barrier = std::sync::Barrier::new(8);
+        let path = AssetPath::new("part").unwrap();
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        open_bytes(&archive, &path)
+                    })
+                })
+                .collect();
+            let bytes: Vec<_> = readers
+                .into_iter()
+                .map(|reader| reader.join().unwrap())
+                .collect();
+            assert_eq!(bytes[0].as_ref(), payload);
+            assert!(
+                bytes
+                    .iter()
+                    .all(|item| SharedBytes::ptr_eq(item, &bytes[0]))
+            );
+        });
+        assert_eq!(budget.used(), total);
+        drop(archive);
+        assert_eq!(budget.used(), total - index);
     }
 
     #[test]
@@ -1038,8 +1160,12 @@ mod tests {
         ));
         assert_eq!(open_bytes(&archive, &second).as_ref(), b"two");
 
-        let limits =
-            ImportLimits::default().with_max_total_bytes(backing_len + payload.len() as u64);
+        let limits = ImportLimits::default().with_max_total_bytes(
+            backing_len
+                + index_entry_bytes("first.bin")
+                + index_entry_bytes("second.bin")
+                + payload.len() as u64,
+        );
         let archive = ZipAssetIo::from_bytes(backing, &limits).unwrap();
         let bytes = open_bytes(&archive, &first);
         assert_eq!(bytes.as_ref(), payload);
@@ -1066,7 +1192,12 @@ mod tests {
             .position(|sig| sig == b"PK\x01\x02")
             .unwrap();
         backing[directory + 16] ^= 1;
-        let limits = ImportLimits::default().with_max_total_bytes(backing.len() as u64 + 3);
+        let limits = ImportLimits::default().with_max_total_bytes(
+            backing.len() as u64
+                + index_entry_bytes("damaged.bin")
+                + index_entry_bytes("good.bin")
+                + 3,
+        );
         let archive = ZipAssetIo::from_bytes(backing.into(), &limits).unwrap();
         let damaged = AssetPath::new("damaged.bin").unwrap();
         for _ in 0..2 {
@@ -1150,7 +1281,10 @@ mod tests {
         .unwrap();
         let error = archive.aligned_stored_root(ALIGNMENT).unwrap_err();
         assert!(matches!(error.kind(), ImportErrorKind::Cancelled));
-        assert_eq!(archive.budget.used(), backing_len);
+        assert_eq!(
+            archive.budget.used(),
+            backing_len + index_entry_bytes("root.usda")
+        );
     }
 
     #[test]

@@ -42,6 +42,7 @@ fn recognizes_the_robot_root_and_uses_the_extension_as_a_fallback() {
     );
     for bytes in [
         b"<robots/>".as_slice(),
+        b"<!DOCTYPE robot><robot/>",
         b"<mujoco/>",
         b"<COLLADA><robot/></COLLADA>",
     ] {

@@ -129,9 +129,14 @@ const CONTROL_REPLIES: u32 = 24;
 
 impl PausedClient {
     fn start(dir: &Path) -> Self {
+        Self::start_with(dir, &[])
+    }
+
+    fn start_with(dir: &Path, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_baozi"))
             .current_dir(dir)
             .args(["mcp", "--session", "work"])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -399,4 +404,19 @@ fn sigint_cancels_store_open_while_maintenance_is_locked() {
     assert_eq!(result.status.code(), Some(130));
     assert!(String::from_utf8_lossy(&result.stderr).contains("cancelled"));
     assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn eof_interrupts_stalled_stdout_without_starting_queued_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let original = apply_box(temp.path());
+    let mut client = PausedClient::start_with(temp.path(), &["--drain-timeout-ms", "100"]);
+    client.begin_large_reply();
+    client.send(edit_call("never-started"));
+    client.input.take();
+    client.expect_exit(130);
+    assert_eq!(
+        cli(temp.path(), &["session", "status", "--session", "work"], 0)["head"],
+        original["head"]
+    );
 }

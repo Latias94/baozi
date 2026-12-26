@@ -19,6 +19,105 @@ use crate::{ByteReservation, ImportContext, ImportError, ImportLimits};
 /// Maximum encoded bytes in an attribute value, including namespace declarations.
 pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
 
+/// The first element of a UTF-8 XML header, without reading the document body.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RootProbe {
+    /// Element name without the prefix.
+    pub local_name: String,
+    /// Bound namespace URI, if any.
+    pub namespace: Option<String>,
+    /// Whether the name has an explicit prefix.
+    pub prefixed: bool,
+}
+
+/// Reads a complete root start tag after XML trivia. Rejects DTDs and unbound prefixes.
+pub fn probe_root_element(header: &[u8]) -> Option<RootProbe> {
+    let mut reader = quick_xml::NsReader::from_reader(header);
+    reader.config_mut().check_comments = true;
+    loop {
+        let (namespace, event) = reader.read_resolved_event().ok()?;
+        match event {
+            RawEvent::Start(tag) | RawEvent::Empty(tag) => {
+                check_qualified_name(tag.name()).ok()?;
+                let namespace = match namespace {
+                    ResolveResult::Bound(uri) => Some(uri.into_inner().to_owned()),
+                    ResolveResult::Unbound => None,
+                    ResolveResult::Unknown(_) => return None,
+                };
+                return Some(RootProbe {
+                    local_name: tag.local_name().into_inner().to_owned(),
+                    namespace,
+                    prefixed: tag.name().prefix().is_some(),
+                });
+            }
+            RawEvent::Decl(_) | RawEvent::Comment(_) | RawEvent::PI(_) => {}
+            RawEvent::Text(text) if text.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+}
+
+/// Reads an unprefixed root element name from a UTF-8 XML header, allowing the root
+/// start tag's attributes to extend past the probe buffer once the name and a legal
+/// delimiter have been seen. Rejects DTDs, prefixes, and UTF-16 BOMs.
+pub fn probe_unprefixed_root_name(header: &[u8]) -> Option<String> {
+    if header.starts_with(&[0xFE, 0xFF]) || header.starts_with(&[0xFF, 0xFE]) {
+        return None;
+    }
+    let mut reader = quick_xml::NsReader::from_reader(header);
+    reader.config_mut().check_comments = true;
+    loop {
+        let before = usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_resolved_event() {
+            Ok((namespace, RawEvent::Start(tag) | RawEvent::Empty(tag))) => {
+                check_qualified_name(tag.name()).ok()?;
+                if matches!(namespace, ResolveResult::Unknown(_)) || tag.name().prefix().is_some() {
+                    return None;
+                }
+                return Some(tag.local_name().into_inner().to_owned());
+            }
+            Ok((_, RawEvent::Decl(_) | RawEvent::Comment(_) | RawEvent::PI(_))) => {}
+            Ok((_, RawEvent::Text(text))) if text.trim().is_empty() => {}
+            Err(quick_xml::Error::Syntax(quick_xml::errors::SyntaxError::UnclosedTag)) => {
+                return truncated_unprefixed_root_name(header.get(before..)?);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn truncated_unprefixed_root_name(tail: &[u8]) -> Option<String> {
+    let tail = tail.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(tail);
+    let trimmed = tail
+        .iter()
+        .position(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .map(|i| &tail[i..])?;
+    if !trimmed.starts_with(b"<")
+        || trimmed.starts_with(b"<!")
+        || trimmed.starts_with(b"<?")
+        || trimmed.starts_with(b"</")
+    {
+        return None;
+    }
+    let rest = &trimmed[1..];
+    let end = rest
+        .iter()
+        .position(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))?;
+    let name = std::str::from_utf8(&rest[..end]).ok()?;
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_' || !first.is_ascii()) {
+        return None;
+    }
+    if name.contains(':')
+        || !chars
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') || !c.is_ascii())
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
 /// Limits and event settings for an XML reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -153,6 +252,7 @@ pub struct XmlReader<'input> {
     input: &'input str,
     reader: Reader<&'input [u8]>,
     namespaces: NamespaceResolver,
+    namespace_bytes: Vec<(u16, ByteReservation)>,
     options: XmlOptions,
     pending_scope_pop: bool,
     pending_empty_end: Option<&'input str>,
@@ -169,6 +269,7 @@ impl<'input> XmlReader<'input> {
             input,
             reader,
             namespaces: NamespaceResolver::default(),
+            namespace_bytes: Vec::new(),
             options,
             pending_scope_pop: false,
             pending_empty_end: None,
@@ -236,6 +337,13 @@ impl<'input> XmlReader<'input> {
         attributes.clear();
         context.check_cancelled()?;
         if std::mem::take(&mut self.pending_scope_pop) {
+            if self
+                .namespace_bytes
+                .last()
+                .is_some_and(|(level, _)| *level == self.namespaces.level())
+            {
+                self.namespace_bytes.pop();
+            }
             self.namespaces.pop();
         }
         if let Some(name) = self.pending_empty_end.take() {
@@ -385,6 +493,7 @@ impl<'input> XmlReader<'input> {
         }
 
         self.namespaces.set_level(depth as u16);
+        let mut bindings: Option<ByteReservation> = None;
         for attribute in attributes.iter() {
             if let Some(prefix) = QName(attribute.name).as_namespace_binding() {
                 let value = attribute.value();
@@ -392,6 +501,18 @@ impl<'input> XmlReader<'input> {
                     return Err(ImportError::invalid_data(
                         "XML 1.0 requires a nonempty namespace URI for a named prefix",
                     ));
+                }
+                // NamespaceResolver copies both strings until the scope is popped.
+                let prefix_len = match prefix {
+                    PrefixDeclaration::Default => 0,
+                    PrefixDeclaration::Named(name) => name.len(),
+                };
+                let length = (prefix_len + value.len()) as u64;
+                const RESOURCE: &str = "XML namespace bytes";
+                if let Some(charge) = &mut bindings {
+                    charge.reserve_more(RESOURCE, length)?;
+                } else {
+                    bindings = Some(context.reserve_bytes(RESOURCE, length)?);
                 }
                 self.namespaces
                     .add(prefix, Namespace(value))
@@ -418,6 +539,10 @@ impl<'input> XmlReader<'input> {
                 }
             }
         }
+        if let Some(charge) = bindings {
+            try_reserve(&mut self.namespace_bytes, 1, "XML namespace scopes")?;
+            self.namespace_bytes.push((depth as u16, charge));
+        }
         Ok(tag)
     }
 }
@@ -425,17 +550,26 @@ impl<'input> XmlReader<'input> {
 /// Normalizes CRLF and bare CR to LF, as required for literal XML 1.0 text.
 /// Text without CR borrows its original storage.
 pub fn normalize_xml10_line_endings(text: &str) -> Cow<'_, str> {
+    try_normalize_xml10_line_endings(text).expect("XML line ending allocation failed")
+}
+
+/// Normalizes XML 1.0 literal line endings with fallible allocation.
+/// Text without CR borrows the input. The output requires at most `text.len()` bytes.
+pub fn try_normalize_xml10_line_endings(text: &str) -> Result<Cow<'_, str>, ImportError> {
     if !text.as_bytes().contains(&b'\r') {
-        return Cow::Borrowed(text);
+        return Ok(Cow::Borrowed(text));
     }
-    let mut output = String::with_capacity(text.len());
+    let mut output = String::new();
+    output
+        .try_reserve_exact(text.len())
+        .map_err(|_| ImportError::allocation("XML line endings", text.len()))?;
     let mut chunks = text.split('\r');
     output.push_str(chunks.next().unwrap_or_default());
     for chunk in chunks {
         output.push('\n');
         output.push_str(chunk.strip_prefix('\n').unwrap_or(chunk));
     }
-    Cow::Owned(output)
+    Ok(Cow::Owned(output))
 }
 
 fn check_qualified_name(name: QName<'_>) -> Result<(), ImportError> {
@@ -482,6 +616,52 @@ mod tests {
             AssetHandle::Bytes(source.as_bytes().into()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn root_probe_resolves_namespaces_and_refuses_document_types() {
+        let root =
+            probe_root_element(b"<?xml version='1.0'?><!--x--><c:COLLADA xmlns:c='urn:test'>")
+                .unwrap();
+        assert_eq!(root.local_name, "COLLADA");
+        assert!(root.prefixed);
+        assert_eq!(root.namespace.as_deref(), Some("urn:test"));
+        assert_eq!(
+            probe_root_element(b"<model xmlns='urn:default'/>")
+                .unwrap()
+                .namespace
+                .as_deref(),
+            Some("urn:default")
+        );
+        for header in [
+            b"<!DOCTYPE robot><robot/>".as_slice(),
+            b"<!DOCTYPE COLLADA [<!ENTITY x 'x'>]><COLLADA/>",
+            b"<p:robot/>",
+            b"<robot",
+        ] {
+            assert_eq!(probe_root_element(header), None);
+        }
+    }
+
+    #[test]
+    fn namespace_charges_follow_scope_even_after_attributes_drop() {
+        let source = "<r xmlns='abc'><x xmlns:y='xyz'/><z/></r>";
+        let options = ImportOptions::default();
+        let context = context(source, &options);
+        let mut xml = XmlReader::new(source, XmlOptions::default());
+        let mut scratch = Vec::new();
+        for extra in [3, 7, 3, 3, 0] {
+            xml.read_event(&mut scratch, &context).unwrap();
+            assert_eq!(context.budget().used(), source.len() as u64 + extra);
+        }
+        assert!(matches!(
+            try_normalize_xml10_line_endings("abc").unwrap(),
+            Cow::Borrowed("abc")
+        ));
+        assert_eq!(
+            try_normalize_xml10_line_endings("a\r\nb\rc").unwrap(),
+            "a\nb\nc"
+        );
     }
 
     #[test]

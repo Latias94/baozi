@@ -9,8 +9,50 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **Strict VRM 1.0 avatar profile enforcement (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`):**
+  - `ImportMode::Strict` and `ExportMode::Strict` now enforce the full `VRMC_vrm-1.0` avatar
+    profile via shared `VrmAvatar::v1_profile_issues()` validation: required `meta.name`
+    (non-empty), `meta.authors` (non-empty list of non-empty strings), canonical
+    `meta.licenseUrl` (`https://vrm.dev/licenses/1.0/`), valid VRM 1.0 license enums
+    (`avatarPermission`, `commercialUsage`, `creditNotation`, `modification`), and all 15
+    `VrmHumanoid::REQUIRED_V1_BONES`.
+  - `Scene::validate()` continues to allow partial VRM IR so `ImportMode::Lenient` retains
+    incomplete/non-conforming profiles verbatim with structured `vrm.avatar_profile`,
+    `vrm.avatar_meta`, and `vrm.avatar_humanoid` warnings, and `ExportMode::Lenient` detaches
+    incomplete profiles into `extras.baoziVrmMetadata` with `gltf.vrm_avatar` diagnostics instead
+    of emitting invalid `VRMC_vrm` extensions. Callers testing synthetic partial VRM 1.0 assets
+    under Strict modes must migrate to `Lenient` or populate all 15 required bones and metadata.
+- **Typed joint mimic offset units (`baozi-model`):**
+  - `JointMimicDef` now tracks its authored offset unit (`offset`, `offset_deg`, or `offset_m`)
+    privately to reject duplicate unit keys and unit/joint-kind mismatches (such as `offset_deg`
+    on prismatic joints or `offset_m` on angular joints). External callers constructing
+    `JointMimicDef` directly must migrate from struct literals to `JointMimicDef::new(joint)`
+    followed by setting `.multiplier` and `.offset`.
+  - Direct `serde` serialization of `JointMimicDef` now preserves nonzero `offset_deg` /
+    `offset_m` keys across round-trips, while canonical recipe JSON continues to emit normalized
+    `offset` after validation.
+- **MToon default alignment (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`):**
+  - Changed `ToonFactors::default().rim_fresnel_power` from `1.0` to `5.0` and split
+    `TextureBinding::new` default swizzles for `TextureRole::OutlineWidth` (`Swizzle::GREEN`)
+    and `TextureRole::UvAnimationMask` (`Swizzle::BLUE`) to match `VRMC_materials_mtoon`,
+    allowing default-constructed MToon materials to export losslessly to glTF/VRM.
+- **Dedicated 3MF missing-UV diagnostic code (`baozi-export-3mf`, `baozi-cli`):**
+  - Split missing bound base-color UV channel warnings out of `3mf.uv_channels` into
+    `3mf.missing_uv_channel` so `baozi lint --for-export 3mf` classifies missing UVs as
+    unexpected loss structurally without matching diagnostic prose.
+- **Symmetric `RenderMode` serde (`baozi-session`):**
+  - Marked `RenderMode::ShadedWith` as `#[serde(skip)]` so `RenderMode` no longer serializes a
+    wire form it cannot deserialize directly (`RenderSpec` and `RenderQuery` continue to emit
+    canonical `mode: "shaded"` with `shading`).
+
 ### Added
 
+- **Shared VRM 1.0 profile validator (`baozi-core`):**
+  - Added `VrmV1ProfileIssue`, `VrmMeta::{LICENSE_URL_V1, AVATAR_PERMISSIONS_V1, COMMERCIAL_USAGES_V1, CREDIT_NOTATIONS_V1, MODIFICATIONS_V1, v1_profile_issues}`,
+    `VrmHumanoid::v1_profile_issues`, and `VrmAvatar::{v1_profile_issues, is_complete_v1_profile}`
+    as a single source of truth shared across glTF/VRM import, glTF/VRM export, and `NormalizeVrm`.
 - **Post-process mesh split and origin provenance (`baozi-postprocess`, `baozi`):**
   - Added `ArenaEdit::MeshOrigins`, `ArenaRemap::mesh_origin`,
     `ArenaRemap::mesh_origin_source_index`, `ArenaRemap::meshes_from`, and
@@ -21,6 +63,17 @@ publishable Rust crates share one lockstep version adhering to
     contract.
   - Added `ReorderSkinPalette::run_with_report`, `ReorderSkinPaletteReport`, and
     `ReorderSkinMeshSplit` for standalone callers needing direct old-to-new split mappings.
+- **Session workspace crash recovery & verified artifact snapshots (`baozi-session`):**
+  - Added write-ahead `PublishJournal` crash recovery for multi-module + `HEAD` publication
+    (including staged temp-file cleanup and interrupted hard-link fallback copy recovery), RAII
+    `BackupGuard` retention on rollback failure, and immutable verified `ArtifactReader` handles.
+- **Bounded XML probing & structured module errors (`baozi-import`, `baozi-model`):**
+  - Added `baozi_import::util::xml::{probe_root_element, probe_unprefixed_root_name, try_normalize_xml10_line_endings}`
+    and `ModuleResolver::load_bounded_error` to preserve `BudgetExceeded`, `Cancelled`, and
+    `DeadlineExceeded` across bounded BZI module loads.
+- **Python binding parity (`baozi3d`):**
+  - Added `Primitive.tangents()`, `Primitive.tangent_domain`, and `PipelineOptions.target_space`
+    with matching PEP 561 `.pyi` type stubs.
 
 ### Changed
 
@@ -32,6 +85,47 @@ publishable Rust crates share one lockstep version adhering to
     mode such as out-of-range indices, non-finite floats, and malformed `materialProperties` JSON
     entries), enabling hosts to distinguish benign legacy exporter quirks from corrupted assets
     via `ImportReport::has_errors()` / `has_warnings()` without parsing diagnostic text.
+- **Workspace & dependency hygiene (`Cargo.toml`, `baozi-session`, `baozi-format-collada`, `baozi-bevy`):**
+  - Hoisted shared workspace dependencies into the root manifest, replaced hand-rolled Base64 in
+    `baozi-session` with the workspace `base64` crate, removed unused `quick-xml` from
+    `baozi-format-collada`, aligned `baozi-bevy` `rust-version = "1.97"`, and made `baozi`
+    integration tests packaging self-contained without cross-crate `#[path = "../../..."]` escapes.
+
+### Fixed
+
+- **Session, CLI & export safety (`baozi-session`, `baozi-cli`, `baozi-export`):**
+  - Protected unsynced valid disk edits against silent overwrite during `Undo`, `Redo`, and
+    `Rollback` (including after non-workspace commits and when sibling modules are missing or
+    corrupt), while preserving broken-source recovery.
+  - Checked idempotent replay and full disk-recipe binding intent before running side-effecting
+    `refresh_disk_recipe` calls.
+  - Hardened Windows directory identity and reparse-point verification using `same-file` and
+    pinned directory handles; added exclusive copy fallback when hard links are unsupported;
+    keyed in-process export publish locks by directory identity (`(dev, ino)` on Unix) with
+    cancellable waits; decoupled asset snapshot I/O and SHA-256 from global cache locks with
+    empty-entry cleanup on failure.
+  - Unified render style normalization (`RenderQuery`), reserved MCP batch response budgets with
+    accurate post-strip `inline_images` counts, and added a configurable cooperative EOF drain
+    deadline (`--drain-timeout-ms`).
+- **Model, post-process, eval & format hardening (`baozi-model`, `baozi-postprocess`, `baozi-eval`, `baozi-import`, `baozi-format-*`):**
+  - Boxed recursive template `ResolveError` and outlined joint-settings validation to avoid debug
+    stack overflow on deeply nested (252-level) selectors; fixed signed `LoopIterValue` display;
+    replaced error-prose substring matching in `recipe/text/check.rs` with structured error codes;
+    wired `resolve_bounded` across CLI and disk-session BZI module resolvers.
+  - Charged reflected `TriangleStrip`/`TriangleFan` expanded output corners and deferred
+    `NormalizeScene` instance-metadata cloning against `max_indices` / `max_memory_bytes`;
+    eliminated O(N²) visibility, collision-leaf, and NaN marker-dedup paths; accounted visibility
+    cache memory with zero-allocation fallback under tight contact-audit budgets.
+  - Enforced `max_files` and metadata budgeting on 3MF `<Override>` entries, moved `ZipAssetIo`
+    Deflate decompression outside the entry cache lock with cancellable `wait_timeout`, and gated
+    `vrm`-only integer helpers in `baozi-format-gltf` for zero default-feature compiler warnings.
+- **Python, WASM & web demo safety (`baozi3d`, `@baozi3d/wasm`, `web/demo/wasm`):**
+  - Replaced eager input materialization in Python bindings with lazy bounded sequence/mapping
+    extraction, per-item deep byte accounting for contact mating exemptions, off-lock
+    `PyOnceLock` initialization, and periodic `SIGINT` signal checks (including default
+    `on_progress=None` native operations).
+  - Bounded cumulative `paths` UTF-8 bytes in `@baozi3d/wasm` (TypeScript and Rust) and validated
+    `f64` meshlet arguments in `web/demo/wasm`.
 
 ## [0.3.1] - 2026-12-25
 

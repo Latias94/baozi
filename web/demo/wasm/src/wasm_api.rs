@@ -93,11 +93,15 @@ impl WasmWorkbench {
 
     pub fn build_meshlets(
         &mut self,
-        max_vertices: usize,
-        max_triangles: usize,
+        max_vertices: f64,
+        max_triangles: f64,
         cone_weight: f32,
         visibility_json: &str,
     ) -> Result<String, JsValue> {
+        let max_vertices = crate::meshlet_limit("max_vertices", max_vertices)
+            .map_err(|message| JsValue::from_str(&message))?;
+        let max_triangles = crate::meshlet_limit("max_triangles", max_triangles)
+            .map_err(|message| JsValue::from_str(&message))?;
         let visibility: Vec<(usize, bool)> = serde_json::from_str(visibility_json)
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
         let built = self

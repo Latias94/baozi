@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use baozi_model::recipe::text::FsModuleResolver;
 
+use super::journal::{self, PublishJournal};
 use super::{WorkspaceTree, disk_changed, read_bytes, relative_path};
 use crate::materialize::paths::{
     NativeRoot, canonical_destination, is_link, link_metadata, path_key, same_identity,
@@ -11,6 +12,8 @@ use crate::materialize::paths::{
 };
 use crate::store::disk_paths::{TempFile, sync_dir};
 use crate::{EditOp, SessionControl, SessionError, SessionErrorKind, error::invalid};
+
+mod protect;
 
 pub(crate) struct SourceBatch {
     pub(crate) overlay: BTreeMap<PathBuf, String>,
@@ -345,11 +348,16 @@ impl DiskWrite {
 
     pub(crate) fn publish(
         self,
+        store: Option<&Path>,
+        old: &crate::SessionHead,
+        next_head: &crate::SessionHead,
         control: &SessionControl,
         publish_head: impl FnOnce() -> Result<Option<String>, SessionError>,
     ) -> Result<Option<String>, SessionError> {
         self.check_paths()?;
         let mut staged = Vec::new();
+        let mut journal = PublishJournal::new(old, next_head);
+        let mut parents = BTreeSet::new();
         for change in self
             .changes
             .values()
@@ -357,19 +365,53 @@ impl DiskWrite {
         {
             self.root.metadata(self.root.path())?;
             change.check(&self.files, control)?;
-            staged.push((change, change.stage(control)?));
+            let (next, backup) = change.stage(control)?;
+            parents.insert(change.target.path.parent().expect("module parent"));
+            journal.push(
+                relative_path(self.files.root_dir(), &change.target.path)?,
+                next.as_ref(),
+                backup.as_ref(),
+                change.before.as_deref(),
+                change.after.as_deref(),
+            );
+            staged.push((change, next, BackupGuard::new(backup)));
         }
-        let mut installed = Vec::new();
-        let result = (|| {
-            for (change, (next, backup)) in staged {
+        let store = store.filter(|_| !staged.is_empty());
+        if let Some(store) = store {
+            for parent in &parents {
+                sync_dir(parent)?;
+            }
+            // Keep all originals across unwinding and ambiguous directory-sync errors.
+            for (_, _, backup) in &mut staged {
+                backup.keep();
+            }
+            if let Err(error) = journal.persist(store, control) {
+                if matches!(journal::pending(store), Ok(false)) {
+                    for (_, _, backup) in &mut staged {
+                        backup.disarm();
+                    }
+                }
+                return Err(error);
+            }
+        }
+        let mut installed = 0;
+        let mut dirty_install = false;
+        let mut result = (|| {
+            for (change, next, backup) in &mut staged {
                 self.root.metadata(self.root.path())?;
                 change.check(&self.files, control)?;
-                match (next, &backup) {
-                    (Some(next), Some(_)) => next.rename(&change.target.path)?,
-                    (Some(next), None) => next.link_new(&change.target.path)?,
-                    (None, _) => fs::remove_file(&change.target.path)?,
+                if let Err(error) =
+                    install(next.take(), &change.target.path, change.before.is_some())
+                {
+                    if change.before.is_none()
+                        && link_metadata(&change.target.path).ok().flatten().is_some()
+                    {
+                        dirty_install = true;
+                    }
+                    return Err(error);
                 }
-                installed.push((change, backup));
+                backup.keep();
+                installed += 1;
             }
             self.check_paths()?;
             for change in self.changes.values() {
@@ -379,30 +421,54 @@ impl DiskWrite {
                     change.installed_target(&self.files, control)?;
                 }
             }
-            let parents: BTreeSet<_> = installed
-                .iter()
-                .map(|(change, _)| change.target.path.parent().expect("module parent"))
-                .collect();
             for parent in parents {
                 sync_dir(parent)?;
             }
             control.check()?;
             publish_head()
         })();
-        if let Err(mut error) = result {
-            for (change, backup) in installed.into_iter().rev() {
+        if let Err(error) = &mut result {
+            let mut failed = dirty_install;
+            for (change, _, backup) in staged[..installed].iter_mut().rev() {
                 if let Err(restore) = self
                     .root
                     .metadata(self.root.path())
-                    .and_then(|_| change.restore(&self.files, backup))
+                    .and_then(|_| change.restore(&self.files))
                 {
+                    failed = true;
                     error.message.push_str(&format!(
                         "; restoring {} failed: {restore}",
                         change.target.id
                     ));
+                    if let Some(path) = backup.path() {
+                        error
+                            .message
+                            .push_str(&format!("; backup retained at {}", path.display()));
+                    }
                 }
             }
-            return Err(error);
+            if failed {
+                return result;
+            }
+        } else if matches!(result, Ok(Some(_))) {
+            // Do not discard rollback bytes until HEAD is durable.
+            return result;
+        }
+        if let Some(store) = store
+            && let Err(cleanup) = journal::finish(store)
+        {
+            match &mut result {
+                Ok(warning) => {
+                    *warning = Some(format!("HEAD published, journal cleanup failed: {cleanup}"))
+                }
+                Err(error) => error
+                    .message
+                    .push_str(&format!("; journal cleanup failed: {cleanup}")),
+            }
+            return result;
+        }
+        for (_, _, backup) in &mut staged {
+            backup.disarm();
         }
         result
     }
@@ -444,7 +510,11 @@ impl Change {
             return Err(disk_changed());
         }
         if let Some(before) = &self.before
-            && read_bytes(&current.path, before.len(), control)? != *before
+            && (current
+                .metadata
+                .as_ref()
+                .is_none_or(|meta| meta.len() != before.len() as u64)
+                || read_bytes(&current.path, before.len(), control)? != *before)
         {
             return Err(disk_changed());
         }
@@ -455,21 +525,13 @@ impl Change {
         &self,
         control: &SessionControl,
     ) -> Result<(Option<TempFile>, Option<TempFile>), SessionError> {
-        let path = &self.target.path;
-        let parent = path.parent().expect("module parent");
-        let permissions = self.target.metadata.as_ref().map(fs::Metadata::permissions);
-        let stage = |source: &[u8]| -> Result<TempFile, SessionError> {
-            let (temp, mut file) = if permissions.is_some() {
-                TempFile::unique(parent, "baozi-module")?
-            } else {
-                TempFile::workspace(parent, "baozi-module")?
-            };
-            if let Some(permissions) = &permissions {
-                file.set_permissions(permissions.clone())?;
-            }
-            temp.write(&mut file, source, control)?;
-            temp.sync(&file)?;
-            Ok(temp)
+        let stage = |source: &[u8]| {
+            stage_module(
+                &self.target.path,
+                self.target.metadata.as_ref(),
+                source,
+                control,
+            )
         };
         Ok((
             self.after.as_deref().map(stage).transpose()?,
@@ -496,20 +558,90 @@ impl Change {
         Ok(target)
     }
 
-    fn restore(
-        &self,
-        files: &FsModuleResolver,
-        backup: Option<TempFile>,
-    ) -> Result<(), SessionError> {
-        // Preserve an intervening edit by a separate disk writer.
-        let target = self.installed_target(files, &SessionControl::default())?;
+    fn restore(&self, files: &FsModuleResolver) -> Result<(), SessionError> {
+        // Stage a fresh copy so the original backup survives even a failed directory sync.
+        let control = SessionControl::default();
+        let backup = self
+            .before
+            .as_deref()
+            .map(|bytes| {
+                stage_module(
+                    &self.target.path,
+                    self.target.metadata.as_ref(),
+                    bytes,
+                    &control,
+                )
+            })
+            .transpose()?;
+        let target = self.installed_target(files, &control)?;
         let path = &target.path;
-        match (backup, target.exists()) {
-            (Some(backup), true) => backup.rename(path),
-            (Some(backup), false) => backup.link_new(path),
-            (None, true) => fs::remove_file(path).map_err(SessionError::from),
-            (None, false) => Ok(()),
-        }?;
+        install(backup, path, target.exists())?;
         sync_dir(path.parent().expect("module parent"))
+    }
+}
+
+pub(super) fn stage_module(
+    path: &Path,
+    metadata: Option<&fs::Metadata>,
+    source: &[u8],
+    control: &SessionControl,
+) -> Result<TempFile, SessionError> {
+    let parent = path.parent().expect("module parent");
+    let (temp, mut file) = match metadata {
+        Some(metadata) => {
+            let (temp, file) = TempFile::unique(parent, "baozi-module")?;
+            file.set_permissions(metadata.permissions())?;
+            (temp, file)
+        }
+        None => TempFile::workspace(parent, "baozi-module")?,
+    };
+    temp.write(&mut file, source, control)?;
+    temp.sync(&file)?;
+    Ok(temp)
+}
+
+pub(super) fn install(
+    next: Option<TempFile>,
+    path: &Path,
+    exists: bool,
+) -> Result<(), SessionError> {
+    match (next, exists) {
+        (Some(temp), true) => temp.rename(path),
+        (Some(temp), false) => temp.link_new(path),
+        (None, true) => fs::remove_file(path).map_err(SessionError::from),
+        (None, false) => Ok(()),
+    }
+}
+
+struct BackupGuard {
+    file: Option<TempFile>,
+    retained: bool,
+}
+
+impl BackupGuard {
+    fn new(file: Option<TempFile>) -> Self {
+        Self {
+            file,
+            retained: false,
+        }
+    }
+    fn keep(&mut self) {
+        self.retained = true;
+    }
+    fn disarm(&mut self) {
+        self.retained = false;
+    }
+    fn path(&self) -> Option<&Path> {
+        self.file.as_ref().map(TempFile::path)
+    }
+}
+
+impl Drop for BackupGuard {
+    fn drop(&mut self) {
+        if self.retained
+            && let Some(file) = self.file.take()
+        {
+            file.keep();
+        }
     }
 }

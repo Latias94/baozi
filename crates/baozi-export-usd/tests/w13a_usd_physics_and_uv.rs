@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-// The facade integration target runs w13a_usd_physics_and_uv/uv.rs with the model compiler,
-// glTF importer and image decoder enabled.
 use baozi_core::{Node, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace};
 use baozi_export::{ExportErrorKind, ExportMode, ExportRegistry, Exporter};
 use baozi_export_usd::UsdExporter;

@@ -3,7 +3,7 @@ use std::f64::consts::TAU;
 use baozi_core::{Primitive, Scene, TopologyKind};
 use baozi_eval::{ContactAuditConfig, ContactClassification, analyze_scene_contacts};
 
-use crate::{analyze, instanced_pair, only_pair};
+use super::{analyze, instanced_pair, only_pair};
 
 const SEGMENTS: u32 = 64;
 

@@ -5,7 +5,7 @@ use baozi_eval::preview::{
     PreviewConfig, PreviewError, PreviewImage, PreviewMode, PreviewView, render_scene_preview,
 };
 
-use crate::{cuboid, image, pixel};
+use super::{cuboid, image, pixel};
 
 fn metric_scene(units: f64, extents: [f64; 3]) -> Scene {
     let mut scene = Scene::new();

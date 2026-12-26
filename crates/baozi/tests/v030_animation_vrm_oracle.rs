@@ -28,7 +28,7 @@ use baozi::scene::{
         VrmSpring, VrmSpringBone, VrmSpringJoint,
     },
 };
-use baozi::{Importer, Scene as BaoziScene};
+use baozi::{ImportMode, Importer, Scene as BaoziScene};
 
 fn trs_node(name: &str, t: Vec3) -> Node {
     let mut node = Node::new();
@@ -275,10 +275,18 @@ fn vrm_physics_scene(version: VrmSpecVersion) -> (BaoziScene, baozi::scene::Node
     meta.authors = vec!["Baozi".into()];
     meta.license_url = Some("https://vrm.dev/licenses/1.0/".into());
     avatar.meta = Some(meta);
-    // Required bones for VRM 1.0 export
+    // Required 15 bones for VRM 1.0 export
     let mut bones = BTreeMap::new();
     bones.insert("hips".into(), VrmHumanBone::new(hips));
     bones.insert("head".into(), VrmHumanBone::new(head));
+    for &bone in VrmHumanoid::REQUIRED_V1_BONES {
+        if !bones.contains_key(bone) {
+            let id = scene
+                .add_child_node(hips, trs_node(bone, Vec3::ZERO))
+                .unwrap();
+            bones.insert(bone.into(), VrmHumanBone::new(id));
+        }
+    }
     avatar.humanoid = Some(VrmHumanoid::new(bones));
 
     let mut sb = VrmSpringBone::new(ext_ver);
@@ -394,17 +402,16 @@ fn vrm_spring_bone_is_equivariant_across_convert_space_and_normalize_vrm() {
         .run(&mut v0, &mut PassContext::new())
         .unwrap();
     let (bytes, report) = Exporter::default()
+        .with_mode(ExportMode::Strict)
         .export_to_bytes("upgraded.glb", &v0)
         .unwrap();
     assert!(
-        !report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "gltf.vrm_version"),
-        "expected clean VRM 1.0 export without gltf.vrm_version warning: {:?}",
+        report.diagnostics.is_empty(),
+        "expected clean VRM 1.0 export without loss warnings: {:?}",
         report.diagnostics
     );
     let reimported = Importer::default()
+        .with_mode(ImportMode::Strict)
         .read_bytes("upgraded.glb", &bytes)
         .unwrap();
     assert_eq!(

@@ -19,4 +19,3 @@ all-features = true
 [dependencies]
 baozi-core.workspace = true
 baozi-import = { workspace = true, features = ["xml"] }
-quick-xml.workspace = true

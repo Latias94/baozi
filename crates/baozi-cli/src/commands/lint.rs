@@ -485,8 +485,8 @@ fn simulate_export(
                     .diagnostics
                     .into_iter()
                     .map(|diagnostic| {
-                        let expected = diagnostic.informational
-                            || expected_loss(format, diagnostic.code, &diagnostic.message);
+                        let expected =
+                            diagnostic.informational || expected_loss(format, diagnostic.code);
                         let (severity, code, message) = if diagnostic.informational {
                             (
                                 AuditSeverity::Info,
@@ -560,7 +560,7 @@ fn simulate_export(
     })
 }
 
-fn expected_loss(format: ExportFormatArg, code: &str, message: &str) -> bool {
+fn expected_loss(format: ExportFormatArg, code: &str) -> bool {
     use ExportFormatArg::{Obj, Ply, Stl, ThreeMf};
 
     if matches!(format, Obj) {
@@ -569,10 +569,7 @@ fn expected_loss(format: ExportFormatArg, code: &str, message: &str) -> bool {
             "export.attachments" | "export.deformation" | "export.variants"
         );
     }
-    if matches!(format, ThreeMf) && code == "3mf.uv_channels" {
-        return !message.contains("has no matching UV channel");
-    }
-    // Only known representation limits are expected. Geometry losses and new codes stay visible.
+    // Only known representation limits are expected. Geometry losses and missing data stay visible.
     matches!(format, Stl | Ply | ThreeMf)
         && matches!(
             code,
@@ -598,6 +595,7 @@ fn expected_loss(format: ExportFormatArg, code: &str, message: &str) -> bool {
                 | "3mf.material_variants"
                 | "3mf.material_lobes"
                 | "3mf.material_name"
+                | "3mf.uv_channels"
                 | "3mf.double_sided"
                 | "3mf.alpha_mode"
                 | "3mf.property_layers"

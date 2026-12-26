@@ -136,7 +136,8 @@ fn patch(
             .ok_or_else(overflow)?;
         check_limit(bytes, limits.max_override_bytes, "BZI override bytes")?;
         let (decl, _) = declarations.get(name.as_str()).ok_or_else(|| {
-            invalid(
+            TextError::coded(
+                "bzi.unknown_parameter",
                 TextSpan::new(0, 0),
                 "unknown parameter in explicit override map",
             )

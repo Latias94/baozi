@@ -20,10 +20,7 @@ pub(super) fn serialize<S: Serializer>(
     mode: &RenderMode,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    let (mode, shading) = match *mode {
-        RenderMode::ShadedWith(shading) => (RenderMode::Shaded, Some(shading)),
-        mode => (mode, None),
-    };
+    let (mode, shading) = mode.split_style();
     Style {
         mode: Some(mode),
         shading,

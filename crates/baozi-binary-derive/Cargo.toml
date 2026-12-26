@@ -21,6 +21,6 @@ proc-macro = true
 
 [dependencies]
 proc-macro-crate = "3"
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "3", default-features = false, features = ["derive", "full", "parsing", "printing", "proc-macro", "visit"] }
+proc-macro2.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = ["derive", "full", "parsing", "printing", "proc-macro", "visit"] }

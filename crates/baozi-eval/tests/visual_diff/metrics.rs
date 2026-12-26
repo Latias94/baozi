@@ -7,7 +7,7 @@ use baozi_eval::preview::{
     compare_scene_visuals,
 };
 
-use crate::{capture, compare, config, quad, unplaced};
+use super::{capture, compare, config, quad, unplaced};
 
 fn blank(cfg: &VisualDiffConfig) -> ComparisonPanelCapture {
     let bounds = VisualBounds {

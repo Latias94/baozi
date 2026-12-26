@@ -11,11 +11,11 @@ description = "Native headless indexed rendering and readback for Baozi scenes"
 baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "eval-derive", "image-codec"] }
 baozi-asset-consumer = { path = "../assets", version = "0.0.0" }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { workspace = true, features = ["png"] }
 bytemuck.workspace = true
 glam.workspace = true
 pollster = "1.0"
-half = "2"
+half = { workspace = true, default-features = true }
 serde_json.workspace = true
 thiserror.workspace = true
 

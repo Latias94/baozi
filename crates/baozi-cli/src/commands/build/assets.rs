@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Read, SeekFrom};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
 use baozi::import::{SharedByteBudget, io::AssetHandle};
@@ -56,6 +56,7 @@ impl<'a> Resolver<'a> {
                 root,
                 refusal: Mutex::default(),
                 cache: Mutex::default(),
+                ready: Condvar::new(),
                 cancellation,
             },
             resolved_inputs: vec![recipe],
@@ -288,6 +289,7 @@ struct AssetSnapshot {
 struct SnapshotCache {
     // A missing dependency also stays missing for the remainder of this build.
     files: HashMap<AssetPath, Option<AssetSnapshot>>,
+    loading: std::collections::HashSet<AssetPath>,
     max_file: u64,
     remaining: u64,
 }
@@ -296,6 +298,7 @@ struct SnapshotIo<'a> {
     fs: FsAssetIo,
     root: PathBuf,
     cache: Mutex<SnapshotCache>,
+    ready: Condvar,
     cancellation: &'a CancellationToken,
     // Some importers recover from sidecar errors in lenient mode. A path policy
     // violation must still fail the entire recipe.
@@ -328,17 +331,28 @@ impl SnapshotIo<'_> {
         result
     }
 
-    fn snapshot(&self, path: &AssetPath, max_bytes: u64) -> Result<AssetSnapshot, IoError> {
+    fn check_cancelled(&self) -> Result<(), IoError> {
+        if self.cancellation.is_cancelled() {
+            return Err(IoError::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn snapshot(
+        &self,
+        path: &AssetPath,
+        reserve: impl FnOnce(u64) -> Result<(), IoError>,
+    ) -> Result<AssetSnapshot, IoError> {
         self.check_path(path)?;
         let handle = self.fs.open(path)?;
         let bytes = match handle {
             AssetHandle::Bytes(bytes) => {
-                check_snapshot_limit(bytes.len() as u64, max_bytes)?;
+                reserve(bytes.len() as u64)?;
                 bytes
             }
             AssetHandle::Stream(mut stream) => {
                 let len = stream.seek(SeekFrom::End(0))?;
-                check_snapshot_limit(len, max_bytes)?;
+                reserve(len)?;
                 stream.rewind()?;
                 let len = usize::try_from(len).map_err(io::Error::other)?;
                 let mut bytes = Vec::new();
@@ -364,24 +378,58 @@ impl SnapshotIo<'_> {
 
 impl AssetIo for SnapshotIo<'_> {
     fn open(&self, path: &AssetPath) -> Result<AssetHandle, IoError> {
-        if self.cancellation.is_cancelled() {
-            return Err(IoError::Cancelled);
-        }
+        self.check_cancelled()?;
         let mut cache = self.cache.lock().expect("asset cache mutex");
-        if let Some(file) = cache.files.get(path) {
-            return snapshot_handle(file.as_ref());
+        loop {
+            self.check_cancelled()?;
+            if let Some(file) = cache.files.get(path) {
+                return snapshot_handle(file.as_ref());
+            }
+            if !cache.loading.contains(path) {
+                break;
+            }
+            cache = self
+                .ready
+                .wait_timeout(cache, std::time::Duration::from_millis(10))
+                .expect("asset cache mutex")
+                .0;
         }
         let overhead =
             (size_of::<(AssetPath, Option<AssetSnapshot>)>() + path.as_str().len() + 64) as u64;
         check_snapshot_limit(overhead, cache.remaining)?;
-        let max_bytes = cache.max_file.min(cache.remaining - overhead);
-        let file = match self.enforce(path.as_str(), self.snapshot(path, max_bytes)) {
-            Ok(file) => Some(file),
-            Err(IoError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        cache.files.try_reserve(1).map_err(io::Error::other)?;
-        cache.remaining -= overhead + file.as_ref().map_or(0, |file| file.bytes.len() as u64);
+        cache.remaining -= overhead;
+        cache.loading.insert(path.clone());
+        drop(cache);
+
+        let mut charged = overhead;
+        let result = self.enforce(
+            path.as_str(),
+            self.snapshot(path, |length| {
+                let mut cache = self.cache.lock().expect("asset cache mutex");
+                self.check_cancelled()?;
+                check_snapshot_limit(length, cache.max_file.min(cache.remaining))?;
+                cache.remaining -= length;
+                charged += length;
+                Ok(())
+            }),
+        );
+        let mut cache = self.cache.lock().expect("asset cache mutex");
+        cache.loading.remove(path);
+        self.ready.notify_all();
+        let result = self.check_cancelled().and_then(|()| {
+            let file = match result {
+                Ok(file) => Some(file),
+                Err(IoError::Io(error))
+                    if error.kind() == io::ErrorKind::NotFound && charged == overhead =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+            cache.files.try_reserve(1).map_err(io::Error::other)?;
+            Ok(file)
+        });
+        let file = result.inspect_err(|_| cache.remaining += charged)?;
         let handle = snapshot_handle(file.as_ref());
         cache.files.insert(path.clone(), file);
         handle
@@ -542,5 +590,46 @@ mod tests {
         assert_eq!(bytes.as_ref(), original);
         let cache = resolver.io.cache.get_mut().unwrap();
         assert!(bytes.ptr_eq(&cache.files[&path].as_ref().unwrap().bytes));
+    }
+
+    #[test]
+    fn concurrent_snapshots_share_one_charge_and_keep_negative_lookups() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let token = CancellationToken::new();
+        let mut resolver =
+            Resolver::new(root.clone(), root.join("recipe.bzi"), None, &token).unwrap();
+        let io = &mut resolver.io;
+        let path = AssetPath::new("part.bin").unwrap();
+        fs::write(root.join("part.bin"), [1, 2, 3]).unwrap();
+        let cache = io.cache.get_mut().unwrap();
+        cache.remaining = 4096;
+        cache.max_file = 2;
+        assert!(matches!(io.open(&path), Err(IoError::LimitExceeded { .. })));
+        let cache = io.cache.get_mut().unwrap();
+        assert_eq!(cache.remaining, 4096);
+        cache.max_file = 3;
+        let read = || match io.open(&path).unwrap() {
+            AssetHandle::Bytes(bytes) => bytes,
+            _ => unreachable!(),
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(read);
+            assert!(read().ptr_eq(&other.join().unwrap()));
+        });
+        let after = io.cache.get_mut().unwrap().remaining;
+        assert_eq!(
+            after,
+            4096 - (size_of::<(AssetPath, Option<AssetSnapshot>)>() + path.as_str().len() + 64 + 3)
+                as u64
+        );
+        let missing = AssetPath::new("missing.bin").unwrap();
+        assert!(io.open(&missing).is_err());
+        fs::write(root.join("missing.bin"), [0]).unwrap();
+        assert!(
+            matches!(io.open(&missing),Err(IoError::Io(error)) if error.kind()==io::ErrorKind::NotFound)
+        );
+        token.cancel();
+        assert!(matches!(io.open(&path), Err(IoError::Cancelled)));
     }
 }

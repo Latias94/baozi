@@ -7,13 +7,13 @@ use crate::{SessionError, SessionErrorKind as Kind};
 
 /// Canonical grant in a trusted directory tree on the host.
 /// Component and identity checks reject redirects and detect replacement between checks.
-/// Unix uses device and inode numbers; other platforms use a creation-time signature.
+/// Windows holds an open directory handle. Unix compares device and inode numbers.
 /// The host must prevent uncoordinated renames or replacements of these directories
 /// during operations, since safe `std` filesystem APIs resolve paths again at use time.
 pub(crate) struct NativeRoot {
     configured: PathBuf,
     canonical: PathBuf,
-    identity: Metadata,
+    identity: DirectoryIdentity,
 }
 
 impl NativeRoot {
@@ -23,9 +23,9 @@ impl NativeRoot {
         if is_link(&metadata) || !metadata.is_dir() {
             return Err(excluded(path, "host root must be a directory"));
         }
+        let identity = DirectoryIdentity::capture(&configured, &metadata)?;
         let canonical = fs::canonicalize(&configured)?;
-        let identity = fs::symlink_metadata(&canonical)?;
-        if !same_identity(&metadata, &identity) || is_link(&identity) {
+        if !identity.matches(&canonical, &fs::symlink_metadata(&canonical)?)? {
             return Err(excluded(path, "host root changed while resolving"));
         }
         Ok(Self {
@@ -49,7 +49,7 @@ impl NativeRoot {
         };
         if is_link(&root)
             || !root.is_dir()
-            || !same_identity(&self.identity, &root)
+            || !self.identity.matches(&self.canonical, &root)?
             || fs::canonicalize(&self.canonical)? != self.canonical
         {
             return Err(excluded(&self.canonical, "authorized root changed"));
@@ -263,4 +263,64 @@ pub(crate) fn canonical_destination(path: &Path) -> io::Result<PathBuf> {
 
 pub(crate) fn excluded(path: &Path, reason: &str) -> SessionError {
     SessionError::new(Kind::PathExcluded, format!("{}: {reason}", path.display()))
+}
+
+/// Keep the Windows file ID alive until the last comparison.
+pub(super) struct DirectoryIdentity(
+    #[cfg(windows)] same_file::Handle,
+    #[cfg(not(windows))] Metadata,
+);
+
+impl DirectoryIdentity {
+    pub(super) fn capture(path: &Path, metadata: &Metadata) -> io::Result<Self> {
+        if !metadata.is_dir() || is_link(metadata) {
+            return Err(io::Error::other("expected a regular directory"));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let directory = fs::OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            let opened = directory.metadata()?;
+            if !opened.is_dir() || is_link(&opened) {
+                return Err(std::io::Error::other("directory changed while opening"));
+            }
+            same_file::Handle::from_file(directory).map(Self)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Ok(Self(metadata.clone()))
+        }
+    }
+
+    pub(super) fn matches(&self, path: &Path, metadata: &Metadata) -> io::Result<bool> {
+        if !metadata.is_dir() || is_link(metadata) {
+            return Ok(false);
+        }
+        #[cfg(windows)]
+        {
+            Ok(self.0 == Self::capture(path, metadata)?.0)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Ok(same_identity(&self.0, metadata))
+        }
+    }
+}
+
+#[test]
+fn authorized_root_detects_directory_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap().join("root");
+    fs::create_dir(&dir).unwrap();
+    let root = NativeRoot::new(&dir).unwrap();
+    fs::rename(&dir, dir.with_file_name("moved")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    assert_eq!(root.recheck().unwrap_err().kind, Kind::PathExcluded);
 }

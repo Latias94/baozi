@@ -337,11 +337,16 @@ pub(super) fn restore_workspace(
         .parent()
         .filter(|parent| parent.is_absolute())
         .ok_or_else(|| invalid("workspace requires an absolute recipe directory"))?;
+    if eval
+        .head
+        .disk_recipe
+        .as_ref()
+        .is_some_and(|binding| binding.entry != entry)
+    {
+        return Err(disk_changed());
+    }
     let files = FsModuleResolver::new(parent);
-    let current = previous
-        .and_then(|record| matching_tree(record, entry))
-        .map(|tree| tree.load(eval.store))
-        .transpose()?;
+    let current = latest_workspace_tree(eval, previous, entry)?;
     let current = current.as_ref();
     let mut wanted = match candidate
         .workspace
@@ -369,6 +374,16 @@ pub(super) fn restore_workspace(
     let mut write = DiskWrite::new(&files, eval.budget.model.max_recipe_bytes)?;
     write.include_tree(&wanted, TreeBase::History(current), eval.control)?;
     write.restore_extras(current, &wanted, eval.control)?;
+    if let Some(current) = current {
+        write.protect_history(current, eval.budget, eval.control)?;
+    } else {
+        write.protect_unbound_entry(
+            entry,
+            eval.head.disk_recipe.as_ref(),
+            eval.budget,
+            eval.control,
+        )?;
+    }
     // A restored snapshot owns exactly the paths tracked at the target commit.
     if wanted.sources.is_empty() {
         wanted.binding.fingerprint.clear();
@@ -377,6 +392,44 @@ pub(super) fn restore_workspace(
         tree: wanted,
         write,
     })
+}
+
+fn latest_workspace_tree(
+    eval: &Evaluation<'_, '_>,
+    previous: Option<&CommitRecord>,
+    entry: &Path,
+) -> Result<Option<WorkspaceTree>, SessionError> {
+    let Some(mut record) = previous.cloned() else {
+        return Ok(None);
+    };
+    loop {
+        eval.control.check()?;
+        if let Some(tree) = matching_tree(&record, entry) {
+            return tree.load(eval.store).map(Some);
+        }
+        // Stop if an intervening commit explicitly cleared or switched bindings.
+        if matches!(
+            record.binding_intent,
+            Some(crate::history::BindingIntent::Clear)
+        ) || record
+            .workspace
+            .as_ref()
+            .is_some_and(|tree| tree.binding.entry != entry)
+            || matches!(
+                &record.binding_intent,
+                Some(crate::history::BindingIntent::Set(b)) if b.entry != entry
+            )
+        {
+            return Ok(None);
+        }
+        let Some(parent_id) = record.parent_commit.as_deref() else {
+            return Ok(None);
+        };
+        let Some(parent_seq) = record.commit_seq.checked_sub(1) else {
+            return Ok(None);
+        };
+        record = crate::history::load_commit(eval.store, eval.head, parent_id, parent_seq)?;
+    }
 }
 
 fn genesis_sources(

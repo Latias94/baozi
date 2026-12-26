@@ -13,6 +13,7 @@ import math
 import struct
 from collections import abc
 from dataclasses import dataclass, field, fields, replace
+from itertools import islice
 from types import MappingProxyType
 from typing import Literal, Union, cast
 
@@ -288,10 +289,26 @@ def _coordinate(value: _Number, *, preserve_zero: bool = False) -> _Number:
 
 
 def _vector(values: abc.Sequence[_Number], length: int = 3, *, preserve_zero: bool = False) -> tuple[_Number, ...]:
-    result = tuple(_coordinate(value, preserve_zero=preserve_zero) for value in values)
+    result = tuple(_coordinate(value, preserve_zero=preserve_zero) for value in islice(values, length + 1))
     if len(result) != length:
         raise ValueError(f"expected {length} coordinates")
     return result
+
+
+_MAX_DECLARATIVE_CONTROL_POINTS = 65_536
+
+
+def _path_vectors(points: abc.Iterable[abc.Sequence[_Number]], closed: _Flag, *,
+                  preserve_zero: bool = False,
+                  limit: int | None = None) -> abc.Iterator[tuple[_Number, ...]]:
+    # Symbolic paths need a bounded snapshot before literal validation can run.
+    cap = _native._MAX_PATH_SEGMENTS + int(closed is not True) if limit is None else limit
+    for index, point in enumerate(points):
+        if index >= cap:
+            error = _native.BaoziLimitExceededError("path exceeds the segment budget")
+            error.code = "model.budget_exceeded"
+            raise error
+        yield _vector(point, preserve_zero=preserve_zero)
 
 
 @dataclass(frozen=True)
@@ -303,13 +320,15 @@ class Path3D:
     up_hint: abc.Sequence[_Number] | None = None
     twist_deg: _Number = 0.0
 
-    def __post_init__(self) -> None:
-        points = tuple(_vector(p, preserve_zero=True) for p in self.points)
-        if isinstance(self.closed, bool) and all(isinstance(v, float) for p in points for v in p):
-            _native._validate_polyline(cast(abc.Sequence[abc.Sequence[float]], points), self.closed)
-        object.__setattr__(self, "points", points)
-        if self.up_hint is not None:
-            object.__setattr__(self, "up_hint", _vector(self.up_hint))
+    def __init__(self, points: abc.Iterable[abc.Sequence[_Number]], closed: _Flag = False,
+                 up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> None:
+        snapshot = tuple(_path_vectors(points, closed, preserve_zero=True))
+        if isinstance(closed, bool) and all(isinstance(v, float) for p in snapshot for v in p):
+            _native._validate_polyline(cast(abc.Sequence[abc.Sequence[float]], snapshot), closed)
+        object.__setattr__(self, "points", snapshot)
+        object.__setattr__(self, "closed", closed)
+        object.__setattr__(self, "up_hint", None if up_hint is None else _vector(up_hint))
+        object.__setattr__(self, "twist_deg", twist_deg)
 
     @staticmethod
     def _from_native(points: abc.Sequence[abc.Sequence[float]], closed: bool) -> Path3D:
@@ -321,7 +340,7 @@ class Path3D:
         return path
 
     @staticmethod
-    def polyline(points: abc.Sequence[abc.Sequence[_Number]], closed: bool | ParamRef = False, *,
+    def polyline(points: abc.Iterable[abc.Sequence[_Number]], closed: bool | ParamRef = False, *,
                  up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> Path3D:
         return Path3D(points, closed, up_hint, twist_deg)
 
@@ -336,7 +355,7 @@ class Path3D:
         return Path3D._from_native(*_native._path_cubic_bezier(p0, p1, p2, p3, segments))
 
     @staticmethod
-    def catmull_rom(control_points: abc.Sequence[abc.Sequence[float]], closed: bool, segments_per_span: int) -> Path3D:
+    def catmull_rom(control_points: abc.Iterable[abc.Sequence[float]], closed: bool, segments_per_span: int) -> Path3D:
         return Path3D._from_native(*_native._path_catmull_rom(control_points, closed, segments_per_span))
 
 
@@ -368,10 +387,16 @@ class PathSpec:
                                p2=_vector(p2), p3=_vector(p3), segments=segments)
 
     @staticmethod
-    def catmull_rom(control_points: abc.Sequence[abc.Sequence[_Number]], closed: _Flag, segments_per_span: _Count, *,
+    def catmull_rom(control_points: abc.Iterable[abc.Sequence[_Number]], closed: _Flag, segments_per_span: _Count, *,
                     up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> PathSpec:
-        return PathSpec._curve("catmull_rom", up_hint, twist_deg, control_points=[_vector(p) for p in control_points],
-                               closed=closed, segments_per_span=segments_per_span)
+        return PathSpec._curve(
+            "catmull_rom",
+            up_hint,
+            twist_deg,
+            control_points=list(_path_vectors(control_points, closed, limit=_MAX_DECLARATIVE_CONTROL_POINTS)),
+            closed=closed,
+            segments_per_span=segments_per_span,
+        )
 
 
 @dataclass(frozen=True)
@@ -1450,7 +1475,7 @@ class Solid:
         engine: Literal["auto", "exact", "robust"] = "auto", validate_f32_precision: bool = False,
         smooth_angle_deg: float = 45.0, normal_weighting: NormalWeighting = "triangle_area",
         check_coarse_overlap: bool = False, embed_mating_metadata: bool = False,
-        assets: dict[str, Scene] | None = None,
+        assets: abc.Mapping[str, Scene] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> CompiledModel:
         return Assembly(name).add(self).compile(
@@ -1662,7 +1687,7 @@ class Assembly:
         self, *, params: _Params | None = None, budget: ModelBudget | None = None, engine: Literal["auto", "exact", "robust"] = "auto",
         validate_f32_precision: bool = False, smooth_angle_deg: float = 45.0,
         normal_weighting: NormalWeighting = "triangle_area", check_coarse_overlap: bool = False,
-        embed_mating_metadata: bool = False, assets: dict[str, Scene] | None = None, cancellation: CancellationToken | None = None,
+        embed_mating_metadata: bool = False, assets: abc.Mapping[str, Scene] | None = None, cancellation: CancellationToken | None = None,
     ) -> CompiledModel:
         if cancellation is not None and cancellation.is_cancelled:
             # Native code constructs the structured cancellation error before parsing.

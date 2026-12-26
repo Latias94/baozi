@@ -22,7 +22,9 @@ use crate::{
 };
 
 mod import_scan;
+mod journal;
 mod write;
+pub(crate) use journal::{pending, reconcile};
 pub(crate) use write::{DiskWrite, SourceBatch, TreeBase};
 
 /// A disk observation relative to the last verified session binding.
@@ -446,7 +448,12 @@ impl SourceResolver for Capture<'_> {
     }
 
     fn resolve(&self, id: &str) -> Result<Option<String>, ModelError> {
+        self.resolve_bounded(id, self.limit)
+    }
+
+    fn resolve_bounded(&self, id: &str, max_bytes: usize) -> Result<Option<String>, ModelError> {
         let error = |message: String| ModelError::new(ModelErrorKind::InvalidRecipe, message);
+        let limit = self.limit.min(max_bytes);
         let path = match confined_path(self.files, id) {
             Ok(path) => path,
             Err(message) => {
@@ -462,12 +469,35 @@ impl SourceResolver for Capture<'_> {
         let mut sources = self.sources.borrow_mut();
         sources.imports.insert(id.into(), path.clone());
         let bytes = match sources.files.entry(path) {
-            std::collections::btree_map::Entry::Occupied(file) => file.into_mut(),
+            std::collections::btree_map::Entry::Occupied(file) => {
+                let existing = file.into_mut();
+                if existing.len() > limit {
+                    return Err(ModelError::new(
+                        ModelErrorKind::BudgetExceeded,
+                        "module exceeds the remaining BZI source byte budget",
+                    ));
+                }
+                existing
+            }
             std::collections::btree_map::Entry::Vacant(file) => {
                 let bytes = match self.overlay.and_then(|overlay| overlay.get(file.key())) {
-                    Some(text) => text.as_bytes().to_vec(),
-                    _ => read_bytes(file.key(), self.limit, self.control)
-                        .map_err(|err| error(err.message))?,
+                    Some(text) => {
+                        if text.len() > limit {
+                            return Err(ModelError::new(
+                                ModelErrorKind::BudgetExceeded,
+                                "module exceeds the remaining BZI source byte budget",
+                            ));
+                        }
+                        text.as_bytes().to_vec()
+                    }
+                    _ => read_bytes(file.key(), limit, self.control).map_err(|err| {
+                        let kind = match err.kind {
+                            SessionErrorKind::BudgetExceeded => ModelErrorKind::BudgetExceeded,
+                            SessionErrorKind::Cancelled => ModelErrorKind::Cancelled,
+                            _ => ModelErrorKind::InvalidRecipe,
+                        };
+                        ModelError::new(kind, err.message)
+                    })?,
                 };
                 file.insert(bytes)
             }
