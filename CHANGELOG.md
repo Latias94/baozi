@@ -9,6 +9,13 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+Lockstep `0.4.0` breaking minor release across the 24 workspace crates, `baozi-bevy`, `baozi3d`,
+and `@baozi3d/wasm`, featuring strict VRM 1.0 profile enforcement, mesh-split origin provenance,
+VRM 0.x diagnostic stratification, workspace crash-recovery hardening, and cross-crate technical
+debt cleanup.
+
 ### Breaking Changes
 
 - **Strict VRM 1.0 avatar profile enforcement (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`):**
@@ -51,6 +58,7 @@ publishable Rust crates share one lockstep version adhering to
 
 - **Shared VRM 1.0 profile validator (`baozi-core`):**
   - Added `VrmV1ProfileIssue`, `VrmMeta::{LICENSE_URL_V1, AVATAR_PERMISSIONS_V1, COMMERCIAL_USAGES_V1, CREDIT_NOTATIONS_V1, MODIFICATIONS_V1, v1_profile_issues}`,
+    `VrmExpressions::{STANDARD_V1_PRESETS, disambiguate_v1_custom_name}`,
     `VrmHumanoid::v1_profile_issues`, and `VrmAvatar::{v1_profile_issues, is_complete_v1_profile}`
     as a single source of truth shared across glTF/VRM import, glTF/VRM export, and `NormalizeVrm`.
 - **Post-process mesh split and origin provenance (`baozi-postprocess`, `baozi`):**
@@ -613,7 +621,8 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
 
-[Unreleased]: https://github.com/Latias94/baozi/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Latias94/baozi/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Latias94/baozi/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Latias94/baozi/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/Latias94/baozi/compare/v0.2.1...v0.2.2
